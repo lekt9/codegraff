@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*", "sdk/python"]
+members = ["crates/*", "sdk/python", "sdk/typescript"]
 resolver = "2"
 
 

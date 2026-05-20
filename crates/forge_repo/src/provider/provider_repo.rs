@@ -555,14 +555,63 @@ impl<
         }
     }
 
-    /// Writes credentials to the JSON file
+    /// Writes credentials to the JSON file.
+    ///
+    /// On Unix systems the file's mode is tightened to `0o600` (owner
+    /// read/write only) after the write, so OAuth refresh tokens, API keys,
+    /// and other long-lived secrets can't be read by other local users.
+    /// Mirrors the policy already enforced for `.mcp-credentials.json` in
+    /// `forge_infra::auth::mcp_credentials::McpCredentialStore::save`.
+    ///
+    /// On non-Unix systems the chmod step is a no-op; Windows ACLs default
+    /// to the owning user being the only writer, but if/when we add Windows
+    /// hardening it can hook in here.
     async fn write_credentials(&self, credentials: &Vec<AuthCredential>) -> anyhow::Result<()> {
         let path = self.infra.get_environment().credentials_path();
 
         let content = serde_json::to_string_pretty(credentials)?;
         self.infra.write(&path, Bytes::from(content)).await?;
+        set_owner_only_permissions(&path)?;
         Ok(())
     }
+}
+
+/// Tightens a credentials-style file's mode to `0o600` on Unix.
+///
+/// Run after the file has been (re)written so we don't leave a window where
+/// the file is world-readable between `write()` and the chmod. On non-Unix
+/// platforms this is a no-op — Windows file ACLs already restrict reads to
+/// the owning user by default for files created under `%USERPROFILE%`.
+///
+/// # Errors
+/// Returns an error if the file does not exist or its permissions cannot be
+/// read/updated.
+fn set_owner_only_permissions(path: &std::path::Path) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = std::fs::metadata(path).map_err(|e| {
+            anyhow::anyhow!(
+                "Failed to read credentials file metadata at {} while tightening permissions: {e}",
+                path.display()
+            )
+        })?;
+        let mut perms = metadata.permissions();
+        if perms.mode() & 0o777 != 0o600 {
+            perms.set_mode(0o600);
+            std::fs::set_permissions(path, perms).map_err(|e| {
+                anyhow::anyhow!(
+                    "Failed to set 0o600 permissions on credentials file at {}: {e}",
+                    path.display()
+                )
+            })?;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
 }
 
 #[async_trait::async_trait]
@@ -833,6 +882,72 @@ mod tests {
             "https://integrate.api.nvidia.com/v1/chat/completions"
         );
     }
+
+    /// Verifies the chmod step actually tightens an existing world-readable
+    /// file to `0o600`. The default tempfile mode on macOS and Linux is
+    /// `0o600` already, so we explicitly loosen it to `0o644` first to make
+    /// the assertion meaningful — otherwise the test could pass without the
+    /// helper doing anything.
+    #[cfg(unix)]
+    #[test]
+    fn test_set_owner_only_permissions_tightens_world_readable_file_to_0600() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = tempfile::NamedTempFile::new().expect("create tempfile");
+        let fixture_path = fixture.path().to_path_buf();
+        std::fs::write(&fixture_path, b"{\"id\":\"codex\"}").expect("write fixture");
+        std::fs::set_permissions(&fixture_path, std::fs::Permissions::from_mode(0o644))
+            .expect("loosen fixture to 0o644");
+
+        set_owner_only_permissions(&fixture_path).expect("set 0o600 perms");
+
+        let actual = std::fs::metadata(&fixture_path)
+            .expect("re-read fixture metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        let expected = 0o600;
+        assert_eq!(actual, expected);
+    }
+
+    /// Idempotency check: calling the helper on a file that is already
+    /// `0o600` must succeed and leave the mode unchanged.
+    #[cfg(unix)]
+    #[test]
+    fn test_set_owner_only_permissions_is_noop_on_already_tight_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = tempfile::NamedTempFile::new().expect("create tempfile");
+        let fixture_path = fixture.path().to_path_buf();
+        std::fs::write(&fixture_path, b"{}").expect("write fixture");
+        std::fs::set_permissions(&fixture_path, std::fs::Permissions::from_mode(0o600))
+            .expect("set fixture to 0o600");
+
+        set_owner_only_permissions(&fixture_path).expect("idempotent set");
+
+        let actual = std::fs::metadata(&fixture_path)
+            .expect("re-read fixture metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        let expected = 0o600;
+        assert_eq!(actual, expected);
+    }
+
+    /// A missing file should surface as a clear error rather than panicking
+    /// or silently succeeding — the chmod is run after the write, so a
+    /// missing file here means something went badly wrong upstream.
+    #[cfg(unix)]
+    #[test]
+    fn test_set_owner_only_permissions_errors_on_missing_file() {
+        let fixture_dir = tempfile::tempdir().expect("create tempdir");
+        let fixture_path = fixture_dir.path().join(".credentials.json");
+
+        let actual = set_owner_only_permissions(&fixture_path).is_err();
+
+        let expected = true;
+        assert_eq!(actual, expected);
+    }
 }
 
 #[cfg(test)]
@@ -850,19 +965,26 @@ mod env_tests {
 
     use super::*;
 
-    // Mock infrastructure that provides environment variables
+    // Mock infrastructure that provides environment variables. Uses a real
+    // tempdir as `base_path` so writes through `FileWriterInfra::write`
+    // produce actual on-disk files — required for `write_credentials` to
+    // chmod the resulting file to `0o600`. The `_base_dir` field keeps the
+    // tempdir alive for the lifetime of the mock; it auto-deletes on drop.
     struct MockInfra {
         env_vars: HashMap<String, String>,
         base_path: PathBuf,
+        _base_dir: tempfile::TempDir,
         credentials: tokio::sync::Mutex<Option<Vec<AuthCredential>>>,
     }
 
     impl MockInfra {
         fn new(env_vars: HashMap<String, String>) -> Self {
-            use fake::{Fake, Faker};
+            let base_dir = tempfile::tempdir().expect("create mock infra tempdir");
+            let base_path = base_dir.path().to_path_buf();
             Self {
                 env_vars,
-                base_path: Faker.fake(),
+                base_path,
+                _base_dir: base_dir,
                 credentials: tokio::sync::Mutex::new(None),
             }
         }
@@ -939,7 +1061,18 @@ mod env_tests {
     #[async_trait::async_trait]
     impl FileWriterInfra for MockInfra {
         async fn write(&self, path: &std::path::Path, content: Bytes) -> anyhow::Result<()> {
-            // Capture writes to credentials file
+            // Mirror the write to disk so downstream consumers (e.g.
+            // `write_credentials`'s `set_owner_only_permissions` chmod step)
+            // observe a real file at the expected path.
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, &content)?;
+
+            // Capture writes to credentials file for in-memory assertions
+            // (avoids re-parsing the JSON from disk in every test).
             if path == self.get_environment().credentials_path() {
                 let content_str = String::from_utf8(content.to_vec())?;
                 let creds: Vec<AuthCredential> = serde_json::from_str(&content_str)?;

@@ -4,7 +4,7 @@ use forge_config::ForgeConfig;
 use forge_domain::{
     Agent, ChatCompletionMessage, Compact, Context, Conversation, Effort, MaxTokens, ModelId,
     ProviderId, ReasoningConfig, ResultStream, Temperature, ToolCallContext, ToolCallFull,
-    ToolResult, TopK, TopP,
+    ToolResult, TopK, TopP, Verbosity,
 };
 use merge::Merge;
 
@@ -184,6 +184,21 @@ impl AgentExt for Agent {
         // config to the agent. Per-agent setting wins if already set.
         if agent.fast_mode.is_none() && config.fast_mode.is_some() {
             agent.fast_mode = config.fast_mode;
+        }
+
+        // Propagate the global model_verbosity to the agent. Per-agent setting
+        // wins if already set. Crosses the forge_config / forge_domain boundary
+        // because the two crates each define their own `Verbosity` enum to
+        // avoid a config → domain dependency.
+        if agent.verbosity.is_none()
+            && let Some(ref config_verbosity) = config.model_verbosity
+        {
+            use forge_config::Verbosity as ConfigVerbosity;
+            agent.verbosity = Some(match config_verbosity {
+                ConfigVerbosity::Low => Verbosity::Low,
+                ConfigVerbosity::Medium => Verbosity::Medium,
+                ConfigVerbosity::High => Verbosity::High,
+            });
         }
 
         agent
@@ -387,5 +402,50 @@ mod tests {
             Some(20),
             "Workflow turn_threshold applies (agent had None)"
         );
+    }
+
+    /// `ForgeConfig::model_verbosity` propagates to the agent when the agent
+    /// itself doesn't pin a verbosity.
+    #[test]
+    fn test_verbosity_applied_from_config_when_agent_has_none() {
+        use forge_config::Verbosity as ConfigVerbosity;
+        use forge_domain::Verbosity;
+
+        let config = ForgeConfig::default().model_verbosity(ConfigVerbosity::Low);
+
+        let actual = fixture_agent().apply_config(&config).verbosity;
+
+        let expected = Some(Verbosity::Low);
+
+        assert_eq!(actual, expected);
+    }
+
+    /// Per-agent verbosity wins over `ForgeConfig::model_verbosity` — the
+    /// global config knob is a fallback, not an override.
+    #[test]
+    fn test_verbosity_agent_setting_takes_priority_over_config() {
+        use forge_config::Verbosity as ConfigVerbosity;
+        use forge_domain::Verbosity;
+
+        let config = ForgeConfig::default().model_verbosity(ConfigVerbosity::High);
+
+        let agent = fixture_agent().verbosity(Verbosity::Low);
+        let actual = agent.apply_config(&config).verbosity;
+
+        let expected = Some(Verbosity::Low);
+
+        assert_eq!(actual, expected);
+    }
+
+    /// When neither the agent nor the config pins a verbosity, the
+    /// resulting agent has `verbosity: None` — i.e. the request builder
+    /// will omit `text` entirely (matching pre-feature behaviour).
+    #[test]
+    fn test_verbosity_unset_when_neither_agent_nor_config_specifies() {
+        let config = ForgeConfig::default();
+
+        let actual = fixture_agent().apply_config(&config).verbosity;
+
+        assert_eq!(actual, None);
     }
 }

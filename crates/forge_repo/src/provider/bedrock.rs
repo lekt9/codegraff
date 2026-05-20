@@ -1769,6 +1769,7 @@ mod tests {
             stream: None,
             response_format: None,
             fast_mode: None,
+            verbosity: None,
         };
 
         let actual = ConverseStreamInput::from_domain(fixture).unwrap();
@@ -1800,6 +1801,7 @@ mod tests {
             stream: None,
             response_format: None,
             fast_mode: None,
+            verbosity: None,
         };
 
         let actual = ConverseStreamInput::from_domain(fixture).unwrap();
@@ -1832,6 +1834,7 @@ mod tests {
             stream: None,
             response_format: None,
             fast_mode: None,
+            verbosity: None,
         };
 
         let actual = ConverseStreamInput::from_domain(fixture).unwrap();
@@ -1867,6 +1870,7 @@ mod tests {
             stream: None,
             response_format: None,
             fast_mode: None,
+            verbosity: None,
         };
 
         let actual = ConverseStreamInput::from_domain(fixture).unwrap();
@@ -1902,6 +1906,7 @@ mod tests {
             stream: None,
             response_format: None,
             fast_mode: None,
+            verbosity: None,
         };
 
         let actual = ConverseStreamInput::from_domain(fixture).unwrap();
@@ -1959,6 +1964,7 @@ mod tests {
             stream: None,
             response_format: None,
             fast_mode: None,
+            verbosity: None,
         };
 
         let actual = ConverseStreamInput::from_domain(fixture).unwrap();
@@ -2003,6 +2009,7 @@ mod tests {
             stream: None,
             response_format: None,
             fast_mode: None,
+            verbosity: None,
         };
 
         let actual = ConverseStreamInput::from_domain(fixture).unwrap();
@@ -2039,6 +2046,7 @@ mod tests {
             stream: None,
             response_format: None,
             fast_mode: None,
+            verbosity: None,
         };
 
         let actual = ConverseStreamInput::from_domain(fixture).unwrap();

@@ -92,6 +92,7 @@ mod tests {
             response_format: None,
             initiator: None,
             fast_mode: None,
+            verbosity: None,
         };
 
         Request::try_from(context).unwrap()

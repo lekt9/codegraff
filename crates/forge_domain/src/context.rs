@@ -434,6 +434,12 @@ pub struct Context {
     /// `gpt-*` / `codex-*` models. Ignored by other providers/models.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast_mode: Option<bool>,
+
+    /// Output verbosity for OpenAI Responses-API requests; serialized onto
+    /// the wire as `{"text": {"verbosity": "<level>"}}`. Ignored by
+    /// non-Responses providers (Chat Completions, Anthropic, Google, etc.).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verbosity: Option<crate::Verbosity>,
 }
 
 impl Context {

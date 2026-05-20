@@ -120,6 +120,7 @@ mod tests {
             response_format: None,
             initiator: None,
             fast_mode: None,
+            verbosity: None,
         };
 
         let request = ConverseStreamInput::from_domain(context).expect("Failed to convert context");
@@ -165,6 +166,7 @@ mod tests {
             response_format: None,
             initiator: None,
             fast_mode: None,
+            verbosity: None,
         };
 
         let request = ConverseStreamInput::from_domain(context).expect("Failed to convert context");
@@ -216,6 +218,7 @@ mod tests {
             response_format: None,
             initiator: None,
             fast_mode: None,
+            verbosity: None,
         };
 
         let request = ConverseStreamInput::from_domain(context).expect("Failed to convert context");
@@ -254,6 +257,7 @@ mod tests {
             response_format: None,
             initiator: None,
             fast_mode: None,
+            verbosity: None,
         };
 
         let request = ConverseStreamInput::from_domain(context).expect("Failed to convert context");

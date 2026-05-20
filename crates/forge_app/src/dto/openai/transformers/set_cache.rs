@@ -89,6 +89,7 @@ mod tests {
             response_format: None,
             initiator: None,
             fast_mode: None,
+            verbosity: None,
         };
 
         let request = Request::from(context);

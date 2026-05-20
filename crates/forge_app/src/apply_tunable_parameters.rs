@@ -33,6 +33,9 @@ impl ApplyTunableParameters {
         if let Some(fast_mode) = self.agent.fast_mode {
             ctx = ctx.fast_mode(fast_mode);
         }
+        if let Some(verbosity) = self.agent.verbosity {
+            ctx = ctx.verbosity(verbosity);
+        }
 
         conversation.context(ctx.tools(self.tool_definitions))
     }
@@ -42,7 +45,7 @@ impl ApplyTunableParameters {
 mod tests {
     use forge_domain::{
         AgentId, Context, ConversationId, MaxTokens, ModelId, ProviderId, ReasoningConfig,
-        Temperature, ToolDefinition, TopK, TopP,
+        Temperature, ToolDefinition, TopK, TopP, Verbosity,
     };
     use pretty_assertions::assert_eq;
 
@@ -64,7 +67,8 @@ mod tests {
         .max_tokens(MaxTokens::new(1000).unwrap())
         .top_k(TopK::new(50).unwrap())
         .top_p(TopP::new(0.9).unwrap())
-        .reasoning(reasoning.clone());
+        .reasoning(reasoning.clone())
+        .verbosity(Verbosity::Low);
 
         let tool_def = ToolDefinition::new("test_tool")
             .description("A test tool")
@@ -81,6 +85,26 @@ mod tests {
         assert_eq!(ctx.top_k, Some(TopK::new(50).unwrap()));
         assert_eq!(ctx.top_p, Some(TopP::new(0.9).unwrap()));
         assert_eq!(ctx.reasoning, Some(reasoning));
+        assert_eq!(ctx.verbosity, Some(Verbosity::Low));
         assert_eq!(ctx.tools, vec![tool_def]);
+    }
+
+    /// When the agent doesn't pin a verbosity, the context's existing
+    /// (None) verbosity must be preserved.
+    #[test]
+    fn test_apply_preserves_unset_verbosity() {
+        let agent = Agent::new(
+            AgentId::new("test"),
+            ProviderId::ANTHROPIC,
+            ModelId::new("claude-3-5-sonnet-20241022"),
+        );
+
+        let conversation =
+            Conversation::new(ConversationId::generate()).context(Context::default());
+
+        let actual = ApplyTunableParameters::new(agent, vec![]).apply(conversation);
+
+        let ctx = actual.context.unwrap();
+        assert_eq!(ctx.verbosity, None);
     }
 }

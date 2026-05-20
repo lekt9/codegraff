@@ -847,6 +847,7 @@ impl TryFrom<ContextRecord> for Context {
             stream: record.stream,
             response_format: None,
             fast_mode: None,
+            verbosity: None,
         })
     }
 }

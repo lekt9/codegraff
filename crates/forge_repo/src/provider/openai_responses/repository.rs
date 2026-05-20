@@ -175,17 +175,27 @@ impl<T: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig>>
         // from the JWT at login.
         //
         // Mirror codex-rs conversation continuity headers by sending:
-        // - x-client-request-id: conversation id
-        // - session_id: conversation id
-        // - OAI-Product-Sku: codex          (mirrors codex-rs build_request_headers)
-        // - x-codex-installation-id: <uuid> (mirrors codex-rs build_responses_headers)
+        // - x-client-request-id:   conversation id (mirrors WebSocket handshake)
+        // - session-id, thread-id: both set to the conversation id, mirroring
+        //                          `build_session_headers()` in codex-api
+        //                          (kebab-case, two separate headers)
+        // - x-codex-installation-id, x-codex-window-id, optional timing-metrics:
+        //                          set below via the identity-header helpers
+        //
+        // Note: `OAI-Product-Sku: codex` is **not** sent on Responses-API
+        // requests by upstream codex-rs (that header lives on the separate
+        // ChatGPT backend client path, `chatgpt_client.rs`). We previously
+        // emitted it unconditionally on every Responses request, which the
+        // backend silently accepts; removing it tightens parity without any
+        // behaviour change on the wire.
         if self.provider.id == forge_domain::ProviderId::CODEX {
             if let Some(conversation_id) = conversation_id {
                 headers.push((
                     "x-client-request-id".to_string(),
                     conversation_id.to_string(),
                 ));
-                headers.push(("session_id".to_string(), conversation_id.to_string()));
+                headers.push(("session-id".to_string(), conversation_id.to_string()));
+                headers.push(("thread-id".to_string(), conversation_id.to_string()));
             }
 
             // Add ChatGPT-Account-Id from credential's stored url_params.
@@ -195,10 +205,6 @@ impl<T: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig>>
             }) {
                 headers.push(("ChatGPT-Account-Id".to_string(), account_id.to_string()));
             }
-
-            // Codex CLI product identifier. Identifies traffic on the
-            // chatgpt.com backend as a Codex-protocol client.
-            headers.push(("OAI-Product-Sku".to_string(), "codex".to_string()));
 
             // Stable per-install UUID. Generated on first use and reused
             // forever; allows the backend to attribute repeated traffic to
@@ -584,9 +590,17 @@ where
 /// window id is intentionally per-process so concurrent invocations of
 /// `graff` from the same install don't collide on a single rate-limit
 /// bucket on the OpenAI side.
+///
+/// Format is `{thread_id}:{generation}` to match codex-rs's
+/// `current_window_id()` (parsed by `split_window_id()` on the backend
+/// side). `thread_id` is a stable per-process UUIDv4; `generation` is a
+/// `u64` window-counter that upstream increments on UI window events. We
+/// don't currently model window events so we pin it at `0` for the
+/// lifetime of the process — matches the value seen in upstream tests for
+/// both parent and child requests.
 fn process_window_id() -> &'static str {
     static WINDOW_ID: OnceLock<String> = OnceLock::new();
-    WINDOW_ID.get_or_init(|| uuid::Uuid::new_v4().to_string())
+    WINDOW_ID.get_or_init(|| format!("{}:0", uuid::Uuid::new_v4()))
 }
 
 /// Reads the persisted Codex installation id, or generates a fresh
@@ -1574,18 +1588,35 @@ mod tests {
 
         let actual = provider_impl.get_headers_for_conversation(Some(fixture));
 
+        // Mirrors codex-rs `build_session_headers()`: kebab-case
+        // `session-id` AND `thread-id` are emitted as two separate headers,
+        // both set to the conversation id. The earlier snake-case
+        // `session_id` form was an accidental fork-style deviation that
+        // upstream's parsers don't recognise.
         let x_client_request_id = actual
             .iter()
             .find(|(k, _)| k == "x-client-request-id")
             .map(|(_, v)| v.as_str());
         let session_id = actual
             .iter()
-            .find(|(k, _)| k == "session_id")
+            .find(|(k, _)| k == "session-id")
+            .map(|(_, v)| v.as_str());
+        let thread_id = actual
+            .iter()
+            .find(|(k, _)| k == "thread-id")
             .map(|(_, v)| v.as_str());
 
         let expected = Some(fixture);
         assert_eq!(x_client_request_id, expected);
         assert_eq!(session_id, expected);
+        assert_eq!(thread_id, expected);
+
+        // Regression guard: the old snake-case form must not be present.
+        let legacy_session_id = actual.iter().any(|(k, _)| k == "session_id");
+        assert!(
+            !legacy_session_id,
+            "snake-case `session_id` is the old non-parity form and must not be emitted"
+        );
     }
 
     #[test]
@@ -1629,11 +1660,14 @@ mod tests {
         assert!(session_id.is_none());
     }
 
-    /// `OAI-Product-Sku: codex` identifies the request as Codex-protocol
-    /// traffic on the chatgpt.com backend. Mirrors codex-rs
-    /// `build_request_headers`. Must be sent on every Codex request.
+    /// `OAI-Product-Sku: codex` is **not** sent by upstream codex-rs on the
+    /// Responses API path (it lives on the separate ChatGPT backend client
+    /// in `chatgpt_client.rs`). We previously emitted it unconditionally —
+    /// this test guards against it sneaking back in. The chatgpt.com Codex
+    /// endpoint silently accepts unknown headers either way, so the wire
+    /// behaviour is unchanged; we just stop misleadingly labelling traffic.
     #[test]
-    fn test_get_headers_codex_includes_oai_product_sku() {
+    fn test_get_headers_codex_omits_oai_product_sku() {
         let provider = Provider {
             id: ProviderId::CODEX,
             provider_type: forge_domain::ProviderType::Llm,
@@ -1655,13 +1689,12 @@ mod tests {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("OAI-Product-Sku"));
 
-        let expected = Some(&("OAI-Product-Sku".to_string(), "codex".to_string()));
-        assert_eq!(oai_sku, expected);
+        assert_eq!(oai_sku, None);
     }
 
     /// Non-Codex providers (e.g. plain OpenAI Responses-compatible
-    /// endpoints) must **not** receive `OAI-Product-Sku: codex`.
-    /// The header is Codex-specific and would mislabel traffic.
+    /// endpoints) also must not receive `OAI-Product-Sku: codex`. Kept
+    /// for symmetry with the Codex check above.
     #[test]
     fn test_get_headers_non_codex_omits_oai_product_sku() {
         let provider = Provider {
@@ -1734,8 +1767,9 @@ mod tests {
     }
 
     /// `x-codex-window-id` is sent on every Codex request as a stable
-    /// per-process UUID. Two calls from the same provider must produce the
-    /// same id.
+    /// per-process value in the format `{thread_id}:{generation}` (mirrors
+    /// codex-rs `current_window_id()`). Two calls from the same provider
+    /// must produce the same id.
     #[test]
     fn test_get_headers_codex_includes_window_id_and_is_stable() {
         let provider = Provider {
@@ -1770,9 +1804,18 @@ mod tests {
 
         // Stable across calls for this process.
         assert_eq!(first_id, second_id);
-        // Valid UUIDv4.
-        let parsed = uuid::Uuid::parse_str(&first_id).expect("window id is a valid UUID");
+
+        // Format must match codex-rs's `{thread_id}:{generation}`, parseable
+        // by upstream's `split_window_id()` (thread_id is a UUIDv4, generation
+        // is a u64). We pin generation at 0 since we don't model window
+        // events; upstream tests show parent and child both at generation 0.
+        let (thread_id, generation) = first_id
+            .split_once(':')
+            .expect("window id must be `{thread_id}:{generation}`");
+        let parsed = uuid::Uuid::parse_str(thread_id).expect("thread_id is a valid UUID");
         assert_eq!(parsed.get_version_num(), 4);
+        let _: u64 = generation.parse().expect("generation parses as u64");
+        assert_eq!(generation, "0");
     }
 
     /// Non-Codex providers must not receive `x-codex-window-id` — it is a

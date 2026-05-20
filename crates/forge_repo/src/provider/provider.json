@@ -2585,6 +2585,16 @@
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
         "input_modalities": ["text", "image"]
+      },
+      {
+        "id": "codex-auto-review",
+        "name": "Codex Auto Review",
+        "description": "Automatic approval review model for Codex. Listed in upstream openai/codex models.json; surfaced here so the catalog matches upstream.",
+        "context_length": 272000,
+        "tools_supported": true,
+        "supports_parallel_tool_calls": true,
+        "supports_reasoning": true,
+        "input_modalities": ["text"]
       }
     ],
     "auth_methods": [

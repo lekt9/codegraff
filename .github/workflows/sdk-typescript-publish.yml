@@ -152,15 +152,27 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install build deps (protoc, build-essential)
+      - name: Install build deps (build-essential, curl, unzip)
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            protobuf-compiler \
             build-essential \
             pkg-config \
             ca-certificates \
-            curl
+            curl \
+            unzip
+
+      - name: Install protoc (release tarball, includes well-knowns)
+        # Debian Bullseye apt protobuf-compiler is 3.12 and doesn't ship the
+        # google/protobuf/*.proto well-known files where prost-build looks.
+        # Pull protoc 29.3 from the official release which bundles them.
+        run: |
+          PROTOC_VERSION=29.3
+          curl -fsSL "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip" -o /tmp/protoc.zip
+          unzip -o /tmp/protoc.zip -d /usr/local
+          chmod +x /usr/local/bin/protoc
+          protoc --version
+          ls /usr/local/include/google/protobuf/timestamp.proto
 
       - name: Install Rust toolchain (matches rust-toolchain.toml)
         run: |

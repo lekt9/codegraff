@@ -2508,7 +2508,9 @@
         "supports_reasoning": true,
         "input_modalities": ["text", "image"],
         "support_verbosity": true,
-        "default_verbosity": "low"
+        "default_verbosity": "low",
+        "default_reasoning_level": "high",
+        "prefer_websockets": true
       },
       {
         "id": "gpt-5.4-mini",
@@ -2520,7 +2522,9 @@
         "supports_reasoning": true,
         "input_modalities": ["text", "image"],
         "support_verbosity": true,
-        "default_verbosity": "medium"
+        "default_verbosity": "medium",
+        "default_reasoning_level": "medium",
+        "prefer_websockets": true
       },
       {
         "id": "gpt-5.4",
@@ -2532,7 +2536,9 @@
         "supports_reasoning": true,
         "input_modalities": ["text", "image"],
         "support_verbosity": true,
-        "default_verbosity": "low"
+        "default_verbosity": "low",
+        "default_reasoning_level": "high",
+        "prefer_websockets": true
       },
       {
         "id": "gpt-5.3-codex-spark",
@@ -2544,7 +2550,9 @@
         "supports_reasoning": true,
         "input_modalities": ["text"],
         "support_verbosity": true,
-        "default_verbosity": "low"
+        "default_verbosity": "low",
+        "default_reasoning_level": "medium",
+        "prefer_websockets": true
       },
       {
         "id": "gpt-5.3-codex",
@@ -2556,7 +2564,9 @@
         "supports_reasoning": true,
         "input_modalities": ["text", "image"],
         "support_verbosity": true,
-        "default_verbosity": "low"
+        "default_verbosity": "low",
+        "default_reasoning_level": "medium",
+        "prefer_websockets": true
       },
       {
         "id": "gpt-5.2-codex",
@@ -2568,7 +2578,9 @@
         "supports_reasoning": true,
         "input_modalities": ["text", "image"],
         "support_verbosity": true,
-        "default_verbosity": "low"
+        "default_verbosity": "low",
+        "default_reasoning_level": "medium",
+        "prefer_websockets": true
       },
       {
         "id": "gpt-5.2",
@@ -2580,7 +2592,9 @@
         "supports_reasoning": true,
         "input_modalities": ["text", "image"],
         "support_verbosity": true,
-        "default_verbosity": "low"
+        "default_verbosity": "low",
+        "default_reasoning_level": "medium",
+        "prefer_websockets": true
       },
       {
         "id": "gpt-5.1-codex-max",
@@ -2592,7 +2606,9 @@
         "supports_reasoning": true,
         "input_modalities": ["text", "image"],
         "support_verbosity": true,
-        "default_verbosity": "low"
+        "default_verbosity": "low",
+        "default_reasoning_level": "high",
+        "prefer_websockets": true
       },
       {
         "id": "gpt-5.1-codex",
@@ -2604,7 +2620,9 @@
         "supports_reasoning": true,
         "input_modalities": ["text", "image"],
         "support_verbosity": true,
-        "default_verbosity": "low"
+        "default_verbosity": "low",
+        "default_reasoning_level": "medium",
+        "prefer_websockets": true
       },
       {
         "id": "gpt-5.1-codex-mini",
@@ -2616,7 +2634,9 @@
         "supports_reasoning": true,
         "input_modalities": ["text", "image"],
         "support_verbosity": true,
-        "default_verbosity": "medium"
+        "default_verbosity": "medium",
+        "default_reasoning_level": "medium",
+        "prefer_websockets": true
       },
       {
         "id": "codex-auto-review",
@@ -2628,7 +2648,9 @@
         "supports_reasoning": true,
         "input_modalities": ["text"],
         "support_verbosity": true,
-        "default_verbosity": "low"
+        "default_verbosity": "low",
+        "default_reasoning_level": "medium",
+        "prefer_websockets": false
       }
     ],
     "auth_methods": [

@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum_macros::EnumString;
 
-use crate::Verbosity;
+use crate::{Effort, Verbosity};
 
 /// Represents input modalities that a model can accept
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, EnumString)]
@@ -50,6 +50,21 @@ pub struct Model {
     /// defaults to `medium`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_verbosity: Option<Verbosity>,
+    /// Default reasoning effort to send when the user / agent has not pinned
+    /// a value. Mirrors upstream `openai/codex`'s `default_reasoning_level`
+    /// per-model metadata. Reasoning-capable Codex models typically default
+    /// to `medium`; the larger `gpt-5.4` family defaults to `high`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_reasoning_level: Option<Effort>,
+    /// When `Some(true)`, the OpenAI Responses provider prefers the
+    /// WebSocket transport for this model regardless of the global config
+    /// flag. When `Some(false)`, it forces HTTP/SSE for this model even
+    /// when the global flag would otherwise enable WebSockets. When
+    /// `None` (the default) the global `openai_responses_websocket`
+    /// config flag decides. Mirrors upstream `openai/codex`'s per-model
+    /// `prefer_websockets` metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefer_websockets: Option<bool>,
 }
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]

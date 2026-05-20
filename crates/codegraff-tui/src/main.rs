@@ -6410,6 +6410,8 @@ mod tests {
                 input_modalities: vec![InputModality::Text, InputModality::Image],
                 support_verbosity: None,
                 default_verbosity: None,
+            default_reasoning_level: None,
+            prefer_websockets: None,
             },
         );
         let actual = format_model_option(1, &fixture);

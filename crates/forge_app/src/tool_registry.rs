@@ -824,6 +824,8 @@ fn create_test_model(
         input_modalities: modalities,
         support_verbosity: None,
         default_verbosity: None,
+            default_reasoning_level: None,
+            prefer_websockets: None,
     }
 }
 

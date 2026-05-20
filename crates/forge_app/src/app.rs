@@ -145,6 +145,7 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ForgeAp
         let selected_model = models.iter().find(|model| model.id == agent.model);
         let agent = agent.compaction_threshold(selected_model);
         let agent = hydrate_verbosity_from_model(agent, selected_model);
+        let agent = hydrate_reasoning_from_model(agent, selected_model);
 
         // Record the spawn diagnostic: this captures both what the caller
         // requested (Task-tool override, if any) and what the orchestrator
@@ -452,6 +453,40 @@ fn hydrate_verbosity_from_model(
     agent
 }
 
+/// Hydrates `agent.reasoning.effort` from `selected_model.default_reasoning_level`
+/// when the user / agent has not pinned a value, mirroring `hydrate_verbosity_from_model`.
+///
+/// Resolution order (matches upstream `openai/codex` — agent overrides model
+/// default):
+/// 1. `agent.reasoning.effort` — kept as-is when set explicitly.
+/// 2. `selected_model.default_reasoning_level` — applied when the agent
+///    leaves `effort` unset.
+/// 3. `None` — request builder falls back to global config or omits the
+///    field entirely.
+///
+/// A model whose `supports_reasoning == Some(false)` is left alone — we
+/// never up-promote a non-reasoning model into a reasoning request.
+fn hydrate_reasoning_from_model(
+    mut agent: forge_domain::Agent,
+    selected_model: Option<&forge_domain::Model>,
+) -> forge_domain::Agent {
+    let Some(model) = selected_model else {
+        return agent;
+    };
+    let Some(default_effort) = model.default_reasoning_level.clone() else {
+        return agent;
+    };
+    if model.supports_reasoning == Some(false) {
+        return agent;
+    }
+    let mut reasoning = agent.reasoning.unwrap_or_default();
+    if reasoning.effort.is_none() {
+        reasoning.effort = Some(default_effort);
+    }
+    agent.reasoning = Some(reasoning);
+    agent
+}
+
 #[cfg(test)]
 mod hydrate_verbosity_tests {
     use forge_domain::{Agent, AgentId, InputModality, Model, ModelId, ProviderId, Verbosity};
@@ -483,6 +518,8 @@ mod hydrate_verbosity_tests {
             input_modalities: vec![InputModality::Text],
             support_verbosity,
             default_verbosity,
+            default_reasoning_level: None,
+            prefer_websockets: None,
         }
     }
 
@@ -557,5 +594,114 @@ mod hydrate_verbosity_tests {
         let actual = hydrate_verbosity_from_model(fixture_agent(), Some(&model)).verbosity;
 
         assert_eq!(actual, None);
+    }
+}
+
+#[cfg(test)]
+mod hydrate_reasoning_tests {
+    use forge_domain::{
+        Agent, AgentId, Effort, InputModality, Model, ModelId, ProviderId, ReasoningConfig,
+    };
+    use pretty_assertions::assert_eq;
+
+    use super::hydrate_reasoning_from_model;
+
+    fn fixture_agent() -> Agent {
+        Agent::new(
+            AgentId::new("test"),
+            ProviderId::CODEX,
+            ModelId::new("gpt-5.4"),
+        )
+    }
+
+    fn fixture_model(
+        id: &str,
+        supports_reasoning: Option<bool>,
+        default_reasoning_level: Option<Effort>,
+    ) -> Model {
+        Model {
+            id: ModelId::new(id),
+            name: None,
+            description: None,
+            context_length: None,
+            tools_supported: None,
+            supports_parallel_tool_calls: None,
+            supports_reasoning,
+            input_modalities: vec![InputModality::Text],
+            support_verbosity: None,
+            default_verbosity: None,
+            default_reasoning_level,
+            prefer_websockets: None,
+        }
+    }
+
+    /// Mirrors upstream codex: when the agent leaves `effort` unset and the
+    /// model has a default, the default flows onto the agent's reasoning
+    /// config.
+    #[test]
+    fn test_hydrate_applies_model_default_reasoning_when_agent_has_none() {
+        let model = fixture_model("gpt-5.4", Some(true), Some(Effort::High));
+
+        let actual = hydrate_reasoning_from_model(fixture_agent(), Some(&model))
+            .reasoning
+            .and_then(|r| r.effort);
+
+        assert_eq!(actual, Some(Effort::High));
+    }
+
+    /// User / agent precedence: an explicitly-pinned reasoning effort takes
+    /// priority over the model's default.
+    #[test]
+    fn test_hydrate_preserves_agent_pinned_reasoning_over_model_default() {
+        let model = fixture_model("gpt-5.4", Some(true), Some(Effort::High));
+        let agent =
+            fixture_agent().reasoning(ReasoningConfig::default().effort(Effort::Minimal));
+
+        let actual = hydrate_reasoning_from_model(agent, Some(&model))
+            .reasoning
+            .and_then(|r| r.effort);
+
+        assert_eq!(actual, Some(Effort::Minimal));
+    }
+
+    /// `supports_reasoning: false` is a hard opt-out — never up-promote a
+    /// non-reasoning model into a reasoning request even if metadata
+    /// claims a default effort.
+    #[test]
+    fn test_hydrate_no_op_when_model_does_not_support_reasoning() {
+        let model = fixture_model("legacy", Some(false), Some(Effort::High));
+
+        let actual = hydrate_reasoning_from_model(fixture_agent(), Some(&model))
+            .reasoning
+            .and_then(|r| r.effort);
+
+        assert_eq!(actual, None);
+    }
+
+    /// Without a model default the function is a no-op (the request builder
+    /// will fall back to whatever ReasoningConfig the agent had, including
+    /// `None`).
+    #[test]
+    fn test_hydrate_no_op_when_model_lacks_default() {
+        let model = fixture_model("indifferent", Some(true), None);
+
+        let actual = hydrate_reasoning_from_model(fixture_agent(), Some(&model))
+            .reasoning
+            .and_then(|r| r.effort);
+
+        assert_eq!(actual, None);
+    }
+
+    /// When the model isn't found in the provider's catalog, hydration is a
+    /// no-op — whatever the agent had stays.
+    #[test]
+    fn test_hydrate_reasoning_no_op_when_model_not_found() {
+        let agent = fixture_agent().reasoning(ReasoningConfig::default().effort(Effort::Low));
+
+        let actual = hydrate_reasoning_from_model(agent, None)
+            .reasoning
+            .and_then(|r| r.effort);
+
+        assert_eq!(actual, Some(Effort::Low));
     }
 }

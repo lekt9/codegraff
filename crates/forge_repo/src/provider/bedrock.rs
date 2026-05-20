@@ -1346,6 +1346,8 @@ mod tests {
                 input_modalities: vec![InputModality::Text],
                 support_verbosity: None,
                 default_verbosity: None,
+            default_reasoning_level: None,
+            prefer_websockets: None,
             },
             Model {
                 id: ModelId::from("claude-3-sonnet".to_string()),
@@ -1358,6 +1360,8 @@ mod tests {
                 input_modalities: vec![InputModality::Text],
                 support_verbosity: None,
                 default_verbosity: None,
+            default_reasoning_level: None,
+            prefer_websockets: None,
             },
         ];
         fixture_provider.models = Some(ModelSource::Hardcoded(fixture_models.clone()));

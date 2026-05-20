@@ -54,6 +54,8 @@ impl From<Model> for forge_domain::Model {
             input_modalities,
             support_verbosity: None,
             default_verbosity: None,
+            default_reasoning_level: None,
+            prefer_websockets: None,
         }
     }
 }

@@ -1344,6 +1344,8 @@ mod tests {
                 supports_parallel_tool_calls: None,
                 supports_reasoning: None,
                 input_modalities: vec![InputModality::Text],
+                support_verbosity: None,
+                default_verbosity: None,
             },
             Model {
                 id: ModelId::from("claude-3-sonnet".to_string()),
@@ -1354,6 +1356,8 @@ mod tests {
                 supports_parallel_tool_calls: None,
                 supports_reasoning: None,
                 input_modalities: vec![InputModality::Text],
+                support_verbosity: None,
+                default_verbosity: None,
             },
         ];
         fixture_provider.models = Some(ModelSource::Hardcoded(fixture_models.clone()));

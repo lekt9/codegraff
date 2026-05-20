@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 pub use super::orch_setup::TestContext;
 use crate::app::build_template_config;
 use crate::apply_tunable_parameters::ApplyTunableParameters;
-use crate::hooks::{DoomLoopDetector, PendingTodosHandler};
+use crate::hooks::{DoomLoopDetector, PendingTodosHandler, ReadWithoutWriteDetector};
 use crate::init_conversation_metrics::InitConversationMetrics;
 use crate::orch::Orchestrator;
 use crate::set_conversation_id::SetConversationId;
@@ -134,7 +134,10 @@ impl Runner {
             .tool_definitions(system_tools)
             .hook(Arc::new(
                 Hook::default()
-                    .on_request(DoomLoopDetector::default())
+                    .on_request(forge_domain::EventHandleExt::and(
+                        DoomLoopDetector::default(),
+                        ReadWithoutWriteDetector::default(),
+                    ))
                     .on_end(PendingTodosHandler::new()),
             ))
             .sender(tx);

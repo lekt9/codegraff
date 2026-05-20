@@ -1,0 +1,187 @@
+# Tag-gated publish for @codegraff/sdk to npm.
+#
+# Triggered by pushing a tag like sdk/typescript-v0.1.6. Rebuilds every native
+# addon, assembles the per-triple npm subpackages, then publishes the lot to
+# npm with provenance (signed by the GitHub OIDC token).
+#
+# Pre-flight (one-time, on npmjs.com):
+#   1. Repo must be public for provenance to work.
+#   2. Configure "Trusted Publisher" on each of these packages:
+#        @codegraff/sdk
+#        @codegraff/sdk-darwin-arm64
+#        @codegraff/sdk-darwin-x64
+#        @codegraff/sdk-linux-arm64-gnu
+#        @codegraff/sdk-linux-x64-gnu
+#        @codegraff/sdk-win32-x64-msvc
+#      Workflow file: .github/workflows/sdk-typescript-publish.yml.
+#   3. Or add NPM_TOKEN as a repo secret as a fallback.
+#
+# Release flow:
+#   cd sdk/typescript
+#   npm run version           # bumps main + every subpackage in lockstep
+#   git commit -am "release: sdk/typescript v0.1.6"
+#   git tag sdk/typescript-v0.1.6
+#   git push origin main --tags
+#
+# This workflow rejects the run if the tag version does not match package.json.
+
+name: sdk-typescript-publish
+
+on:
+  push:
+    tags:
+      - 'sdk/typescript-v*'
+
+env:
+  RUSTFLAGS: '-Dwarnings'
+
+defaults:
+  run:
+    working-directory: sdk/typescript
+
+# id-token: write is required to mint the OIDC token npm verifies for provenance.
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  # Never let two publishes race on the same tag.
+  group: sdk-typescript-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-tag:
+    name: verify tag matches package.json
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.extract.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract version from tag and verify against package.json
+        id: extract
+        run: |
+          tag="${GITHUB_REF#refs/tags/sdk/typescript-v}"
+          pkg="$(node -p "require('./package.json').version")"
+          if [ "$tag" != "$pkg" ]; then
+            echo "::error::Tag version ($tag) does not match package.json version ($pkg)"
+            exit 1
+          fi
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
+          echo "Publishing version $tag"
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: verify-tag
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # Fail the whole publish if any triple fails to build. We never want a
+      # partial release where only some platforms are on npm.
+      fail-fast: true
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-13
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: sdk/typescript/package-lock.json
+
+      - name: Setup protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: stable
+          target: ${{ matrix.target }}
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+          shared-key: sdk-typescript-${{ matrix.target }}
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build native addon
+        run: npm run build -- --target ${{ matrix.target }}
+
+      - name: Upload .node artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bindings-${{ matrix.target }}
+          path: sdk/typescript/codegraff-sdk.*.node
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish to npm
+    needs: [verify-tag, build]
+    runs-on: ubuntu-latest
+    environment:
+      name: npm-publish
+      url: https://www.npmjs.com/package/@codegraff/sdk
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          # registry-url makes setup-node write an .npmrc that picks up
+          # NODE_AUTH_TOKEN. Still required when using Trusted Publisher (OIDC)
+          # so npm publish targets the right registry.
+          registry-url: 'https://registry.npmjs.org'
+          cache: 'npm'
+          cache-dependency-path: sdk/typescript/package-lock.json
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: sdk/typescript/artifacts
+          pattern: bindings-*
+          merge-multiple: false
+
+      - name: Move .node files into npm/<triple>/
+        run: npm run artifacts
+
+      - name: List assembled tree
+        run: |
+          echo "::group::sdk/typescript/npm tree"
+          find npm -type f -printf '%p (%s bytes)\n' | sort
+          echo "::endgroup::"
+
+      - name: Publish to npm (with provenance)
+        env:
+          # Provenance flag is read by both npm publish + napi prepublish.
+          NPM_CONFIG_PROVENANCE: 'true'
+          # Empty when using Trusted Publisher (OIDC handles auth).
+          # Populated when falling back to a classic automation token.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npx napi prepublish -t npm --skip-gh-release
+
+      - name: Summary
+        run: |
+          echo "Published @codegraff/sdk@${{ needs.verify-tag.outputs.version }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "See: https://www.npmjs.com/package/@codegraff/sdk/v/${{ needs.verify-tag.outputs.version }}" >> "$GITHUB_STEP_SUMMARY"

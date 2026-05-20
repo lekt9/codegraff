@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::reader::ConfigReader;
 use crate::writer::ConfigWriter;
 use crate::{
-    AutoDumpFormat, Compact, Decimal, HttpConfig, ModelConfig, ReasoningConfig, RetryConfig, Update,
+    AutoDumpFormat, Compact, Decimal, HttpConfig, ModelConfig, ReasoningConfig, RetryConfig,
+    Update, Verbosity,
 };
 
 /// Wire protocol a provider uses for chat completions.
@@ -269,6 +270,14 @@ pub struct ForgeConfig {
     /// this flag. Toggled at runtime via the `/fast` slash command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast_mode: Option<bool>,
+
+    /// Output verbosity for OpenAI Responses-API models that support the
+    /// `text.verbosity` control (gpt-5.x). When set, the verbosity is
+    /// applied to every Responses-API turn — the upstream `openai/codex`
+    /// CLI defaults this to `low` for most gpt-5.x models. Other providers
+    /// and models silently ignore the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_verbosity: Option<Verbosity>,
 
     /// Additional provider definitions merged with the built-in provider list.
     ///

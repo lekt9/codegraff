@@ -340,6 +340,17 @@
         "null"
       ]
     },
+    "model_verbosity": {
+      "description": "Output verbosity for OpenAI Responses-API models that support the\n`text.verbosity` control (gpt-5.x). When set, the verbosity is\napplied to every Responses-API turn — the upstream `openai/codex`\nCLI defaults this to `low` for most gpt-5.x models. Other providers\nand models silently ignore the field.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Verbosity"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "providers": {
       "description": "Additional provider definitions merged with the built-in provider list.\n\nEntries with an `id` matching a built-in provider override its fields;\nentries with a new `id` are appended and become available for model\nselection.",
       "type": "array",
@@ -799,6 +810,26 @@
           "description": "Maximum reasoning effort; only available on select Anthropic models.",
           "type": "string",
           "const": "max"
+        }
+      ]
+    },
+    "Verbosity": {
+      "description": "Output verbosity for OpenAI Responses-API models that support the\n`text.verbosity` control (gpt-5.x family on the Codex backend). Lower\nvalues produce more concise replies.\n\nMirrors the upstream `openai/codex` `model_verbosity` config knob and\nis wired onto the wire as `{\"text\": {\"verbosity\": \"<level>\"}}` in the\nResponses API request. Other providers and models silently ignore it.",
+      "oneOf": [
+        {
+          "description": "Concise replies. Recommended for gpt-5.4 / gpt-5.3-codex / gpt-5.2.",
+          "type": "string",
+          "const": "low"
+        },
+        {
+          "description": "Default verbosity. Recommended for gpt-5.4-mini.",
+          "type": "string",
+          "const": "medium"
+        },
+        {
+          "description": "Verbose, explanatory replies.",
+          "type": "string",
+          "const": "high"
         }
       ]
     },

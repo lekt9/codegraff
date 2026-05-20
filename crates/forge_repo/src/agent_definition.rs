@@ -162,6 +162,7 @@ impl AgentDefinition {
             max_tool_failure_per_turn: self.max_tool_failure_per_turn,
             max_requests_per_turn: self.max_requests_per_turn,
             fast_mode: None,
+            verbosity: None,
             path: self.path,
         }
     }

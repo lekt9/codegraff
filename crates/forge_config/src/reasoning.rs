@@ -55,3 +55,24 @@ pub enum Effort {
     /// Maximum reasoning effort; only available on select Anthropic models.
     Max,
 }
+
+/// Output verbosity for OpenAI Responses-API models that support the
+/// `text.verbosity` control (gpt-5.x family on the Codex backend). Lower
+/// values produce more concise replies.
+///
+/// Mirrors the upstream `openai/codex` `model_verbosity` config knob and
+/// is wired onto the wire as `{"text": {"verbosity": "<level>"}}` in the
+/// Responses API request. Other providers and models silently ignore it.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema, fake::Dummy, StrumDisplay,
+)]
+#[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase")]
+pub enum Verbosity {
+    /// Concise replies. Recommended for gpt-5.4 / gpt-5.3-codex / gpt-5.2.
+    Low,
+    /// Default verbosity. Recommended for gpt-5.4-mini.
+    Medium,
+    /// Verbose, explanatory replies.
+    High,
+}

@@ -111,6 +111,7 @@ mod tests {
             response_format: None,
             initiator: None,
             fast_mode: None,
+            verbosity: None,
         };
 
         let request = Request::try_from(context).expect("Failed to convert context to request");
@@ -249,6 +250,7 @@ mod tests {
             response_format: None,
             initiator: None,
             fast_mode: None,
+            verbosity: None,
         };
 
         let request = Request::try_from(fixture).expect("Failed to convert context to request");

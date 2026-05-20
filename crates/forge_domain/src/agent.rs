@@ -91,6 +91,27 @@ pub enum Effort {
     Max,
 }
 
+/// Output verbosity for OpenAI Responses-API models that support the
+/// `text.verbosity` control (gpt-5.x family on the Codex backend). Lower
+/// values produce more concise replies. Mirrors upstream `openai/codex`'s
+/// `model_verbosity` config knob.
+///
+/// Wired onto the wire as `{"text": {"verbosity": "<level>"}}`. Providers
+/// that don't speak the OpenAI Responses protocol ignore the field.
+#[derive(
+    Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, StrumDisplay, EnumString,
+)]
+#[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase", ascii_case_insensitive)]
+pub enum Verbosity {
+    /// Concise replies; the upstream Codex CLI default for most gpt-5.x models.
+    Low,
+    /// Default verbosity; balances detail and length.
+    Medium,
+    /// Verbose, explanatory replies.
+    High,
+}
+
 /// Estimates the token count from a string representation
 /// This is a simple estimation that should be replaced with a more accurate
 /// tokenizer
@@ -172,6 +193,14 @@ pub struct Agent {
     /// `ForgeConfig::fast_mode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast_mode: Option<bool>,
+
+    /// Output verbosity for OpenAI Responses-API models that support
+    /// `text.verbosity` (gpt-5.x). When set, the request body includes
+    /// `{"text": {"verbosity": "<level>"}}`. Mirrors
+    /// `ForgeConfig::model_verbosity` and is hydrated from there if the
+    /// agent itself doesn't pin a value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verbosity: Option<Verbosity>,
 }
 
 /// Lightweight metadata about an agent, used for listing without requiring a
@@ -213,6 +242,7 @@ impl Agent {
             max_tool_failure_per_turn: Default::default(),
             max_requests_per_turn: Default::default(),
             fast_mode: Default::default(),
+            verbosity: Default::default(),
             path: Default::default(),
         }
     }

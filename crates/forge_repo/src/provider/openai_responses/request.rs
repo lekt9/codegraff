@@ -4,7 +4,7 @@ use anyhow::Context as _;
 use async_openai::types::responses as oai;
 use forge_app::domain::{Context as ChatContext, ContextMessage, MessagePhase, Role, ToolChoice};
 use forge_app::utils::{enforce_strict_schema, rewrite_one_of_to_any_of};
-use forge_domain::{Effort, ReasoningConfig, ReasoningFull};
+use forge_domain::{Effort, ReasoningConfig, ReasoningFull, Verbosity};
 
 use crate::provider::FromDomain;
 
@@ -386,6 +386,26 @@ impl FromDomain<ChatContext> for oai::CreateResponse {
 
         if context.fast_mode == Some(true) {
             builder.service_tier(oai::ServiceTier::Priority);
+        }
+
+        // Output verbosity for gpt-5.x on the Responses API. Mirrors upstream
+        // `openai/codex` `model_verbosity` config knob — the on-the-wire
+        // shape is `{"text": {"verbosity": "<level>"}}`. async-openai 0.34
+        // bundles `format` into `ResponseTextParam` and serializes it
+        // unconditionally; we set `format: Text` so the resulting request is
+        // `{"format":{"type":"text"},"verbosity":"<level>"}`, which the
+        // backend treats as the default text format with our verbosity hint
+        // applied.
+        if let Some(verbosity) = context.verbosity {
+            let oai_verbosity = match verbosity {
+                Verbosity::Low => oai::Verbosity::Low,
+                Verbosity::Medium => oai::Verbosity::Medium,
+                Verbosity::High => oai::Verbosity::High,
+            };
+            builder.text(oai::ResponseTextParam {
+                format: oai::TextResponseFormatConfiguration::Text,
+                verbosity: Some(oai_verbosity),
+            });
         }
 
         let mut response = builder.build().map_err(anyhow::Error::from)?;
@@ -1669,6 +1689,86 @@ mod tests {
         let actual = oai::CreateResponse::from_domain(context)?;
 
         assert_eq!(actual.service_tier, None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_codex_request_with_verbosity_low_sets_text_verbosity() -> anyhow::Result<()> {
+        let context = ChatContext::default()
+            .add_message(ContextMessage::user("Hello", None))
+            .verbosity(forge_domain::Verbosity::Low);
+
+        let actual = oai::CreateResponse::from_domain(context)?;
+
+        let text = actual.text.as_ref().expect("text should be set when verbosity is set");
+        assert_eq!(text.verbosity, Some(oai::Verbosity::Low));
+        assert_eq!(text.format, oai::TextResponseFormatConfiguration::Text);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_codex_request_with_verbosity_medium_sets_text_verbosity() -> anyhow::Result<()> {
+        let context = ChatContext::default()
+            .add_message(ContextMessage::user("Hello", None))
+            .verbosity(forge_domain::Verbosity::Medium);
+
+        let actual = oai::CreateResponse::from_domain(context)?;
+
+        let text = actual.text.as_ref().expect("text should be set when verbosity is set");
+        assert_eq!(text.verbosity, Some(oai::Verbosity::Medium));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_codex_request_with_verbosity_high_sets_text_verbosity() -> anyhow::Result<()> {
+        let context = ChatContext::default()
+            .add_message(ContextMessage::user("Hello", None))
+            .verbosity(forge_domain::Verbosity::High);
+
+        let actual = oai::CreateResponse::from_domain(context)?;
+
+        let text = actual.text.as_ref().expect("text should be set when verbosity is set");
+        assert_eq!(text.verbosity, Some(oai::Verbosity::High));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_codex_request_without_verbosity_omits_text() -> anyhow::Result<()> {
+        let context = ChatContext::default().add_message(ContextMessage::user("Hello", None));
+
+        let actual = oai::CreateResponse::from_domain(context)?;
+
+        assert_eq!(actual.text, None);
+
+        Ok(())
+    }
+
+    /// On-the-wire JSON shape: when verbosity is set, the request body
+    /// includes `"text": {"format": {"type": "text"}, "verbosity": "low"}`.
+    /// async-openai 0.34 serializes `format` unconditionally with `type:
+    /// text`; the OpenAI Responses API treats this as the default text
+    /// format with the verbosity hint applied. Mirrors upstream
+    /// `openai/codex` `model_verbosity` semantics modulo the explicit
+    /// `format` key.
+    #[test]
+    fn test_codex_request_verbosity_serializes_to_expected_wire_shape() -> anyhow::Result<()> {
+        let context = ChatContext::default()
+            .add_message(ContextMessage::user("Hello", None))
+            .verbosity(forge_domain::Verbosity::Low);
+
+        let actual = oai::CreateResponse::from_domain(context)?;
+        let actual_json = serde_json::to_value(&actual.text)?;
+
+        let expected = json!({
+            "format": {"type": "text"},
+            "verbosity": "low"
+        });
+
+        assert_eq!(actual_json, expected);
 
         Ok(())
     }

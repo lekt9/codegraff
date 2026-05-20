@@ -100,8 +100,9 @@ pub(crate) fn extract_oauth_tokens(credential: &AuthCredential) -> anyhow::Resul
 /// Refresh an OAuth access token using a refresh token.
 ///
 /// Used by the auth strategies inside `forge_infra` and by reactive 401
-/// recovery in the OpenAI Responses provider — mirrors upstream
-/// `openai/codex` `request_chatgpt_token_refresh()`.
+/// recovery / proactive refresh-before-expiry in the OpenAI Responses
+/// provider — mirrors upstream `openai/codex`
+/// `request_chatgpt_token_refresh()`.
 ///
 /// # Errors
 /// Returns an error if the OAuth client cannot be built (e.g., a malformed

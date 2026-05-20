@@ -110,6 +110,29 @@ fn overwrite<T>(base: &mut T, other: T) {
     *base = other;
 }
 
+/// Buffer applied to OAuth `expires_at` when deciding whether to refresh
+/// proactively. Mirrors a conservative slice of upstream codex's
+/// `is_stale_for_proactive_refresh` policy: we refresh whenever the token
+/// is within 5 minutes of expiry, so a typical 1-hour access token gets
+/// refreshed at most once an hour during a long-running session.
+const OAUTH_PROACTIVE_REFRESH_BUFFER: chrono::Duration = chrono::Duration::minutes(5);
+
+/// Returns true when `credential` is OAuth-based and its access token is
+/// within the proactive-refresh buffer of expiry. Non-OAuth credentials
+/// always return false (Google ADC is handled by its own dedicated path,
+/// `AwsProfile` and `ApiKey` do not have refresh tokens).
+fn needs_oauth_proactive_refresh(credential: &forge_domain::AuthCredential) -> bool {
+    let tokens = match &credential.auth_details {
+        forge_domain::AuthDetails::OAuth { tokens, .. }
+        | forge_domain::AuthDetails::OAuthWithApiKey { tokens, .. } => tokens,
+        _ => return false,
+    };
+    if tokens.refresh_token.is_none() {
+        return false;
+    }
+    tokens.needs_refresh(OAUTH_PROACTIVE_REFRESH_BUFFER)
+}
+
 /// Transparent wrapper for Vec<ProviderConfig> that implements custom merge
 /// logic
 #[derive(Debug, Clone, Deserialize, Merge)]
@@ -437,6 +460,30 @@ impl<
             }
         }
 
+        // Proactively refresh OAuth credentials that are within the expiry
+        // buffer, mirroring upstream `openai/codex` `is_stale_for_proactive_refresh`.
+        // Saves a 401 → refresh → retry round trip on the hot path; the
+        // reactive 401 recovery in `chat_codex_stream` (#88) remains as a
+        // fallback for tokens that get revoked between refreshes.
+        //
+        // Refreshed tokens are persisted back to `~/forge/credentials.json`
+        // (chmod 0o600, mirrors #69) so they survive restarts.
+        if needs_oauth_proactive_refresh(&credential)
+            && let Err(error) = self
+                .refresh_oauth_credential_if_stale(&mut credential)
+                .await
+        {
+            // A failed proactive refresh is non-fatal: the existing token
+            // may still be valid (the buffer is conservative). Log and
+            // continue; the reactive 401 path will pick it up on the
+            // request itself.
+            tracing::warn!(
+                provider = ?credential.id,
+                error = %error,
+                "Proactive OAuth refresh failed; continuing with existing credential"
+            );
+        }
+
         // Handle models - keep as templates
         let models = config.models.as_ref().map(|m| match m {
             Models::Url(model_url_template) => forge_domain::ModelSource::Url(
@@ -470,6 +517,89 @@ impl<
         config: &ProviderConfig,
     ) -> anyhow::Result<forge_domain::ProviderTemplate> {
         Ok(config.into())
+    }
+
+    /// Proactively refreshes the OAuth access token on `credential` when it
+    /// is within the expiry buffer, persisting the refreshed token back to
+    /// `~/forge/credentials.json`.
+    ///
+    /// Mirrors upstream `openai/codex` `is_stale_for_proactive_refresh()` +
+    /// `request_chatgpt_token_refresh()`. The reactive 401 recovery in
+    /// `chat_codex_stream` (issue #88) remains as a fallback for tokens
+    /// that get revoked between refreshes.
+    ///
+    /// # Errors
+    /// Returns an error if the token endpoint rejects the refresh or if
+    /// persisting the refreshed credential to disk fails. Callers should
+    /// treat these errors as non-fatal (the existing token may still
+    /// work).
+    async fn refresh_oauth_credential_if_stale(
+        &self,
+        credential: &mut forge_domain::AuthCredential,
+    ) -> anyhow::Result<()> {
+        let (refresh_token, config) = match &credential.auth_details {
+            forge_domain::AuthDetails::OAuth { tokens, config } => {
+                let refresh = tokens
+                    .refresh_token
+                    .as_ref()
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("OAuth credential has no refresh token; cannot refresh")
+                    })?
+                    .to_string();
+                (refresh, config.clone())
+            }
+            forge_domain::AuthDetails::OAuthWithApiKey { tokens, config, .. } => {
+                let refresh = tokens
+                    .refresh_token
+                    .as_ref()
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("OAuth credential has no refresh token; cannot refresh")
+                    })?
+                    .to_string();
+                (refresh, config.clone())
+            }
+            _ => {
+                return Err(anyhow::anyhow!(
+                    "Cannot proactively refresh non-OAuth credential"
+                ));
+            }
+        };
+
+        let response = forge_infra::refresh_access_token(&config, &refresh_token).await?;
+        let new_expires_at = chrono::Utc::now()
+            + chrono::Duration::seconds(response.expires_in.unwrap_or(3600) as i64);
+        let new_tokens = forge_domain::OAuthTokens::new(
+            response.access_token,
+            response.refresh_token.or(Some(refresh_token)),
+            new_expires_at,
+        );
+
+        match &mut credential.auth_details {
+            forge_domain::AuthDetails::OAuth { tokens, .. } => {
+                *tokens = new_tokens;
+            }
+            forge_domain::AuthDetails::OAuthWithApiKey { tokens, .. } => {
+                *tokens = new_tokens;
+            }
+            _ => unreachable!("guarded above"),
+        }
+
+        // Persist the refreshed credential alongside the others. Reads the
+        // current file so a concurrent write to a different provider's
+        // credential is preserved.
+        let mut credentials = self.read_credentials().await;
+        if let Some(existing) = credentials.iter_mut().find(|c| c.id == credential.id) {
+            *existing = credential.clone();
+        } else {
+            credentials.push(credential.clone());
+        }
+        self.write_credentials(&credentials).await?;
+
+        tracing::info!(
+            provider = ?credential.id,
+            "Proactively refreshed OAuth access token"
+        );
+        Ok(())
     }
 
     /// Refreshes a Google ADC credential by fetching a fresh token
@@ -1923,5 +2053,103 @@ mod env_tests {
             .iter()
             .find(|c| c.id == ProviderId::OPEN_ROUTER);
         assert!(openrouter_config.is_some());
+    }
+
+    fn fixture_oauth_credential(
+        access_token: &str,
+        refresh_token: Option<&str>,
+        expires_at: chrono::DateTime<chrono::Utc>,
+    ) -> forge_domain::AuthCredential {
+        forge_domain::AuthCredential {
+            id: forge_domain::ProviderId::CODEX,
+            auth_details: forge_domain::AuthDetails::OAuth {
+                tokens: forge_domain::OAuthTokens::new(access_token, refresh_token, expires_at),
+                config: forge_domain::OAuthConfig {
+                    auth_url: url::Url::parse("https://example.com/oauth/auth").unwrap(),
+                    token_url: url::Url::parse("https://example.com/oauth/token").unwrap(),
+                    client_id: forge_domain::ClientId::from("test-client".to_string()),
+                    scopes: vec![],
+                    redirect_uri: None,
+                    use_pkce: false,
+                    token_refresh_url: None,
+                    custom_headers: None,
+                    extra_auth_params: None,
+                },
+            },
+            url_params: HashMap::new(),
+        }
+    }
+
+    /// Mirrors upstream codex's `is_stale_for_proactive_refresh`: a token
+    /// well within its lifetime should NOT trigger a refresh.
+    #[test]
+    fn test_needs_oauth_proactive_refresh_returns_false_for_fresh_token() {
+        let fixture = fixture_oauth_credential(
+            "access",
+            Some("refresh"),
+            chrono::Utc::now() + chrono::Duration::hours(1),
+        );
+
+        let actual = needs_oauth_proactive_refresh(&fixture);
+
+        assert!(!actual);
+    }
+
+    /// A token within the 5-minute proactive buffer must trigger a refresh.
+    #[test]
+    fn test_needs_oauth_proactive_refresh_returns_true_for_expiring_token() {
+        let fixture = fixture_oauth_credential(
+            "access",
+            Some("refresh"),
+            chrono::Utc::now() + chrono::Duration::minutes(2),
+        );
+
+        let actual = needs_oauth_proactive_refresh(&fixture);
+
+        assert!(actual);
+    }
+
+    /// A token whose `expires_at` is already in the past must be refreshed.
+    #[test]
+    fn test_needs_oauth_proactive_refresh_returns_true_for_expired_token() {
+        let fixture = fixture_oauth_credential(
+            "access",
+            Some("refresh"),
+            chrono::Utc::now() - chrono::Duration::minutes(1),
+        );
+
+        let actual = needs_oauth_proactive_refresh(&fixture);
+
+        assert!(actual);
+    }
+
+    /// Without a refresh token there's nothing to exchange, so the
+    /// proactive path must skip the credential.
+    #[test]
+    fn test_needs_oauth_proactive_refresh_returns_false_without_refresh_token() {
+        let fixture = fixture_oauth_credential(
+            "access",
+            None,
+            chrono::Utc::now() - chrono::Duration::minutes(1),
+        );
+
+        let actual = needs_oauth_proactive_refresh(&fixture);
+
+        assert!(!actual);
+    }
+
+    /// Non-OAuth credentials have no refresh story: API keys are static and
+    /// AWS profiles are managed by the AWS SDK directly. Must always
+    /// return false.
+    #[test]
+    fn test_needs_oauth_proactive_refresh_returns_false_for_api_key() {
+        let fixture = forge_domain::AuthCredential::new_api_key(
+            forge_domain::ProviderId::OPENAI,
+            forge_domain::ApiKey::from("sk-test".to_string()),
+        );
+
+        let actual = needs_oauth_proactive_refresh(&fixture);
+
+        assert!(!actual);
     }
 }

@@ -137,7 +137,9 @@ impl OAuthTokens {
     }
 
     /// Checks if the token is expired or will expire within the given buffer
-    /// duration
+    /// duration. Used by both reactive 401 recovery and proactive
+    /// refresh-before-expiry, mirroring upstream `openai/codex`'s
+    /// `is_stale_for_proactive_refresh()` semantics.
     pub fn needs_refresh(&self, buffer: chrono::Duration) -> bool {
         let now = Utc::now();
         now + buffer >= self.expires_at

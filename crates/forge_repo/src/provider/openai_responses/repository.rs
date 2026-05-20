@@ -112,6 +112,11 @@ impl<H: HttpInfra> OpenAIResponsesProvider<H> {
         }
     }
 
+}
+
+impl<T: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig>>
+    OpenAIResponsesProvider<T>
+{
     fn get_headers(&self) -> Vec<(String, String)> {
         self.get_headers_for_conversation(None)
     }
@@ -172,6 +177,8 @@ impl<H: HttpInfra> OpenAIResponsesProvider<H> {
         // Mirror codex-rs conversation continuity headers by sending:
         // - x-client-request-id: conversation id
         // - session_id: conversation id
+        // - OAI-Product-Sku: codex          (mirrors codex-rs build_request_headers)
+        // - x-codex-installation-id: <uuid> (mirrors codex-rs build_responses_headers)
         if self.provider.id == forge_domain::ProviderId::CODEX {
             if let Some(conversation_id) = conversation_id {
                 headers.push((
@@ -188,15 +195,35 @@ impl<H: HttpInfra> OpenAIResponsesProvider<H> {
             }) {
                 headers.push(("ChatGPT-Account-Id".to_string(), account_id.to_string()));
             }
+
+            // Codex CLI product identifier. Identifies traffic on the
+            // chatgpt.com backend as a Codex-protocol client.
+            headers.push(("OAI-Product-Sku".to_string(), "codex".to_string()));
+
+            // Stable per-install UUID. Generated on first use and reused
+            // forever; allows the backend to attribute repeated traffic to
+            // a single install for rate-limit pooling and Compliance Logs.
+            // Failures here are logged but never abort the request — if we
+            // can't read or write the marker file the worst case is that
+            // each turn looks like a different install.
+            let env = self.http.get_environment();
+            match read_or_generate_installation_id(&env) {
+                Ok(id) => {
+                    headers.push(("x-codex-installation-id".to_string(), id));
+                }
+                Err(error) => {
+                    warn!(
+                        path = %env.installation_id_path().display(),
+                        error = %error,
+                        "Failed to read or generate Codex installation id; sending request without x-codex-installation-id"
+                    );
+                }
+            }
         }
 
         headers
     }
-}
 
-impl<T: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig>>
-    OpenAIResponsesProvider<T>
-{
     pub async fn chat(
         &self,
         model: &ModelId,
@@ -518,6 +545,76 @@ where
     } else {
         error
     }
+}
+
+/// Reads the persisted Codex installation id, or generates a fresh
+/// UUIDv4 and persists it for future runs.
+///
+/// Mirrors the codex-rs `x-codex-installation-id` semantics: the file
+/// lives at `<base_path>/.installation_id`, holds a single UTF-8
+/// UUIDv4 string with no trailing newline, and is `chmod 0600` on
+/// Unix so other local users can't lift the client identity. On a
+/// fresh install the file doesn't exist; we generate a UUID, write
+/// it, tighten permissions, and return it. On subsequent runs the
+/// same value is reused.
+///
+/// # Errors
+/// Returns an error if the parent directory cannot be created, the
+/// file cannot be written, or the permission tightening fails.
+fn read_or_generate_installation_id(
+    env: &forge_app::domain::Environment,
+) -> anyhow::Result<String> {
+    let path = env.installation_id_path();
+
+    if path.exists()
+        && let Ok(content) = std::fs::read_to_string(&path)
+    {
+        let trimmed = content.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            anyhow::anyhow!(
+                "Failed to create installation id directory at {}: {e}",
+                parent.display()
+            )
+        })?;
+    }
+
+    let id = uuid::Uuid::new_v4().to_string();
+    std::fs::write(&path, &id).map_err(|e| {
+        anyhow::anyhow!(
+            "Failed to write installation id to {}: {e}",
+            path.display()
+        )
+    })?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&path)
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "Failed to read freshly-written installation id metadata at {}: {e}",
+                    path.display()
+                )
+            })?
+            .permissions();
+        perms.set_mode(0o600);
+        std::fs::set_permissions(&path, perms).map_err(|e| {
+            anyhow::anyhow!(
+                "Failed to set 0o600 permissions on installation id file at {}: {e}",
+                path.display()
+            )
+        })?;
+    }
+
+    Ok(id)
 }
 
 /// Derives an API base URL suitable for OpenAI Responses API from a configured
@@ -1488,6 +1585,140 @@ mod tests {
 
         assert!(x_client_request_id.is_none());
         assert!(session_id.is_none());
+    }
+
+    /// `OAI-Product-Sku: codex` identifies the request as Codex-protocol
+    /// traffic on the chatgpt.com backend. Mirrors codex-rs
+    /// `build_request_headers`. Must be sent on every Codex request.
+    #[test]
+    fn test_get_headers_codex_includes_oai_product_sku() {
+        let provider = Provider {
+            id: ProviderId::CODEX,
+            provider_type: forge_domain::ProviderType::Llm,
+            response: Some(ProviderResponse::OpenAI),
+            url: Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap(),
+            credential: make_credential(ProviderId::CODEX, "test-token"),
+            custom_headers: None,
+            auth_methods: vec![],
+            url_params: vec![],
+            models: None,
+        };
+
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new() });
+        let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
+
+        let actual = provider_impl.get_headers_for_conversation(Some("conv-1"));
+
+        let oai_sku = actual
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("OAI-Product-Sku"));
+
+        let expected = Some(&("OAI-Product-Sku".to_string(), "codex".to_string()));
+        assert_eq!(oai_sku, expected);
+    }
+
+    /// Non-Codex providers (e.g. plain OpenAI Responses-compatible
+    /// endpoints) must **not** receive `OAI-Product-Sku: codex`.
+    /// The header is Codex-specific and would mislabel traffic.
+    #[test]
+    fn test_get_headers_non_codex_omits_oai_product_sku() {
+        let provider = Provider {
+            id: ProviderId::OPENAI,
+            provider_type: forge_domain::ProviderType::Llm,
+            response: Some(ProviderResponse::OpenAI),
+            url: Url::parse("https://api.openai.com/v1/chat/completions").unwrap(),
+            credential: make_credential(ProviderId::OPENAI, "test-token"),
+            custom_headers: None,
+            auth_methods: vec![],
+            url_params: vec![],
+            models: None,
+        };
+
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new() });
+        let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
+
+        let actual = provider_impl.get_headers_for_conversation(Some("conv-1"));
+
+        let oai_sku = actual
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("OAI-Product-Sku"));
+
+        assert_eq!(oai_sku, None);
+    }
+
+    /// Direct test of `read_or_generate_installation_id` against a real
+    /// tempdir-backed Environment. On a fresh dir the helper must
+    /// generate a UUIDv4, write it, and return it.
+    #[test]
+    fn test_read_or_generate_installation_id_generates_on_fresh_install() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let env = forge_domain::Environment {
+            os: "test".into(),
+            cwd: dir.path().to_path_buf(),
+            home: Some(dir.path().to_path_buf()),
+            shell: "/bin/sh".into(),
+            base_path: dir.path().to_path_buf(),
+        };
+
+        let actual = read_or_generate_installation_id(&env).expect("generate id");
+
+        // UUIDv4 hyphenated form is 36 chars; parsing it must succeed.
+        assert_eq!(actual.len(), 36);
+        let parsed = uuid::Uuid::parse_str(&actual).expect("returned id is a valid UUID");
+        assert_eq!(parsed.get_version_num(), 4);
+
+        // File on disk must exist and contain the same string.
+        let on_disk = std::fs::read_to_string(env.installation_id_path()).expect("read back");
+        assert_eq!(on_disk.trim(), actual);
+    }
+
+    /// Second call must return the same UUID as the first — the value
+    /// is a stable per-install identifier.
+    #[test]
+    fn test_read_or_generate_installation_id_is_idempotent() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let env = forge_domain::Environment {
+            os: "test".into(),
+            cwd: dir.path().to_path_buf(),
+            home: Some(dir.path().to_path_buf()),
+            shell: "/bin/sh".into(),
+            base_path: dir.path().to_path_buf(),
+        };
+
+        let first = read_or_generate_installation_id(&env).expect("first call");
+        let second = read_or_generate_installation_id(&env).expect("second call");
+
+        assert_eq!(first, second);
+    }
+
+    /// On Unix the freshly-generated file must be `0o600` (owner
+    /// read/write only), matching the security policy already applied
+    /// to `.credentials.json` and `.mcp-credentials.json`. Other local
+    /// users must not be able to lift the installation id.
+    #[cfg(unix)]
+    #[test]
+    fn test_read_or_generate_installation_id_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let env = forge_domain::Environment {
+            os: "test".into(),
+            cwd: dir.path().to_path_buf(),
+            home: Some(dir.path().to_path_buf()),
+            shell: "/bin/sh".into(),
+            base_path: dir.path().to_path_buf(),
+        };
+
+        let _ = read_or_generate_installation_id(&env).expect("generate id");
+
+        let mode = std::fs::metadata(env.installation_id_path())
+            .expect("read metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+
+        let expected = 0o600;
+        assert_eq!(mode, expected);
     }
 
     #[tokio::test]

@@ -95,6 +95,19 @@ impl Environment {
         self.base_path.join("permissions.yaml")
     }
 
+    /// Path of the stable per-install UUID file. Generated on first launch
+    /// and reused for the life of the install. Sent on Codex Responses-API
+    /// requests as `x-codex-installation-id` so the chatgpt.com backend can
+    /// attribute traffic to a single client across reinstalls of the same
+    /// configuration.
+    ///
+    /// The file is a single UTF-8 UUIDv4 string (no trailing newline) and
+    /// is `chmod 0600` on Unix so other local users can't lift the client's
+    /// identity.
+    pub fn installation_id_path(&self) -> PathBuf {
+        self.base_path.join(".installation_id")
+    }
+
     pub fn mcp_local_config(&self) -> PathBuf {
         self.cwd.join(".mcp.json")
     }

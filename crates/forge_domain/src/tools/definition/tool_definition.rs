@@ -56,7 +56,7 @@ pub struct ToolAnnotations {
 
 ///
 /// Refer to the specification over here:
-/// https://glama.ai/blog/2024-11-25-model-context-protocol-quickstart#server
+/// https://glama.ai/blog/2024-11-25-model-context-protocol-quickstart
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Setters)]
 #[setters(into, strip_option)]
 pub struct ToolDefinition {
@@ -141,7 +141,42 @@ mod tests {
     fn test_tool_definition_new_has_no_title() {
         let fixture = ToolDefinition::new("patch");
         let actual = serde_json::to_value(&fixture.input_schema).unwrap();
-        let expected = None;
-        assert_eq!(actual.pointer("/title"), expected);
+        assert_eq!(actual.pointer("/title"), None);
+    }
+
+    #[test]
+    fn test_tool_definition_round_trip_preserves_no_title() {
+        let gen = tool_schema_generator();
+        let schema = gen.into_root_schema_for::<InternalPatchInput>();
+        let fixture = ToolDefinition::new("patch")
+            .description("Patch a file")
+            .input_schema(schema);
+
+        let json_str = serde_json::to_string(&fixture).unwrap();
+        let roundtripped: ToolDefinition = serde_json::from_str(&json_str).unwrap();
+        let actual = serde_json::to_value(roundtripped.input_schema).unwrap();
+        assert_eq!(actual.pointer("/title"), None);
+        assert_eq!(actual.pointer("/properties/nested/title"), None);
+    }
+
+    #[test]
+    fn test_tool_definition_serialization_has_no_title() {
+        let gen = tool_schema_generator();
+        let schema = gen.into_root_schema_for::<InternalPatchInput>();
+        let fixture = ToolDefinition {
+            name: ToolName::new("patch"),
+            description: "Patch a file".to_string(),
+            input_schema: schema,
+            output_schema: None,
+            annotations: None,
+            title: None,
+        };
+        let actual = serde_json::to_value(&fixture).unwrap();
+
+        assert_eq!(actual.pointer("/input_schema/title"), None);
+        assert_eq!(
+            actual.pointer("/input_schema/\/NestedInput/title"),
+            None
+        );
     }
 }

@@ -388,6 +388,13 @@
       "type": "boolean",
       "default": true
     },
+    "openai_responses_timing_metrics": {
+      "description": "When `true`, opt into per-turn timing metrics on Codex Responses-API\nrequests by sending `x-responsesapi-include-timing-metrics: true`.\nMirrors codex-rs `build_websocket_headers`'s conditional header.\nDefaults to `false` so the field is only on the wire when explicitly\nrequested.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "generate_titles": {
       "description": "When false, the asynchronous conversation-title generator is disabled.\nTitle generation runs in parallel with the main agent turn and is\nuseful for browsing conversations later in interactive mode, but it\nadds an extra LLM round trip per conversation. Disable it for\nscripted / `--prompt` workflows where conversation titles aren't\nneeded. Defaults to `true` to preserve historical behavior.",
       "type": "boolean",

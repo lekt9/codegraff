@@ -1077,6 +1077,62 @@ mod tests {
         }
     }
 
+    /// `RawContent::Audio` also previously failed with "Unsupported MCP
+    /// response". Mirrors the resource fallback path.
+    #[test]
+    fn test_call_result_audio_serializes_to_json() {
+        let fixture = rmcp::model::CallToolResult::success(vec![rmcp::model::Content::new(
+            rmcp::model::RawContent::Audio(rmcp::model::RawAudioContent {
+                data: "ZmFrZS1iYXNlNjQ=".to_string(),
+                mime_type: "audio/wav".to_string(),
+            }),
+            None,
+        )]);
+        let actual = call_result_to_tool_output(fixture);
+        assert_eq!(actual.is_error, false);
+        assert_eq!(actual.values.len(), 1);
+        match &actual.values[0] {
+            ToolValue::Json(value) => {
+                let s = serde_json::to_string(value).unwrap();
+                assert!(s.contains("audio/wav"), "mime preserved: {s}");
+                assert!(s.contains("ZmFrZS1iYXNlNjQ="), "data preserved: {s}");
+            }
+            other => panic!("expected ToolValue::Json, got {other:?}"),
+        }
+    }
+
+    /// `RawContent::ResourceLink` carries URI + name + optional description /
+    /// mime. Same JSON-fallback path as Resource and Audio.
+    #[test]
+    fn test_call_result_resource_link_serializes_to_json() {
+        let fixture = rmcp::model::CallToolResult::success(vec![rmcp::model::Content::new(
+            rmcp::model::RawContent::resource_link(rmcp::model::RawResource {
+                uri: "https://example.com/doc.pdf".to_string(),
+                name: "doc.pdf".to_string(),
+                description: Some("a sample pdf".to_string()),
+                mime_type: Some("application/pdf".to_string()),
+                size: None,
+                title: None,
+                icons: None,
+            }),
+            None,
+        )]);
+        let actual = call_result_to_tool_output(fixture);
+        assert_eq!(actual.is_error, false);
+        assert_eq!(actual.values.len(), 1);
+        match &actual.values[0] {
+            ToolValue::Json(value) => {
+                let s = serde_json::to_string(value).unwrap();
+                assert!(
+                    s.contains("https://example.com/doc.pdf"),
+                    "uri preserved: {s}"
+                );
+                assert!(s.contains("application/pdf"), "mime preserved: {s}");
+            }
+            other => panic!("expected ToolValue::Json, got {other:?}"),
+        }
+    }
+
     #[test]
     fn test_call_result_propagates_is_error_true() {
         let fixture = rmcp::model::CallToolResult::error(vec![rmcp::model::Content::text("boom")]);

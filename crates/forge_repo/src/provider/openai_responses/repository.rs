@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Context as _;
 use async_openai::types::responses as oai;
@@ -218,6 +218,34 @@ impl<T: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig>>
                         "Failed to read or generate Codex installation id; sending request without x-codex-installation-id"
                     );
                 }
+            }
+
+            // Process-scoped window id. Generated lazily on first request and
+            // reused for the life of the process; mirrors codex-rs's
+            // `x-codex-window-id` from `build_responses_identity_headers`.
+            // Distinct from `x-codex-installation-id` (per-install, persisted
+            // to disk) — this one differentiates concurrent windows of the
+            // same install from each other for rate-limit attribution.
+            headers.push((
+                "x-codex-window-id".to_string(),
+                process_window_id().to_string(),
+            ));
+
+            // Per-turn timing metrics opt-in. Mirrors codex-rs
+            // `build_websocket_headers`'s conditional header. Off by default;
+            // users opt in with `openai_responses_timing_metrics = true` in
+            // `.forge.toml`.
+            if matches!(
+                self.http
+                    .get_config()
+                    .ok()
+                    .and_then(|c| c.openai_responses_timing_metrics),
+                Some(true)
+            ) {
+                headers.push((
+                    "x-responsesapi-include-timing-metrics".to_string(),
+                    "true".to_string(),
+                ));
             }
         }
 
@@ -545,6 +573,20 @@ where
     } else {
         error
     }
+}
+
+/// Returns the process-scoped Codex window id.
+///
+/// Generated lazily on first call and reused for the life of the process.
+/// Mirrors codex-rs's `x-codex-window-id` from
+/// `build_responses_identity_headers`. Unlike `x-codex-installation-id` —
+/// which is persisted to disk and survives across process restarts — the
+/// window id is intentionally per-process so concurrent invocations of
+/// `graff` from the same install don't collide on a single rate-limit
+/// bucket on the OpenAI side.
+fn process_window_id() -> &'static str {
+    static WINDOW_ID: OnceLock<String> = OnceLock::new();
+    WINDOW_ID.get_or_init(|| uuid::Uuid::new_v4().to_string())
 }
 
 /// Reads the persisted Codex installation id, or generates a fresh
@@ -1689,6 +1731,106 @@ mod tests {
         let second = read_or_generate_installation_id(&env).expect("second call");
 
         assert_eq!(first, second);
+    }
+
+    /// `x-codex-window-id` is sent on every Codex request as a stable
+    /// per-process UUID. Two calls from the same provider must produce the
+    /// same id.
+    #[test]
+    fn test_get_headers_codex_includes_window_id_and_is_stable() {
+        let provider = Provider {
+            id: ProviderId::CODEX,
+            provider_type: forge_domain::ProviderType::Llm,
+            response: Some(ProviderResponse::OpenAI),
+            url: Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap(),
+            credential: make_credential(ProviderId::CODEX, "test-token"),
+            custom_headers: None,
+            auth_methods: vec![],
+            url_params: vec![],
+            models: None,
+        };
+
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new() });
+        let provider_impl =
+            OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
+
+        let first = provider_impl.get_headers_for_conversation(Some("conv-1"));
+        let second = provider_impl.get_headers_for_conversation(Some("conv-1"));
+
+        let first_id = first
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("x-codex-window-id"))
+            .map(|(_, v)| v.clone())
+            .expect("first call must include x-codex-window-id");
+        let second_id = second
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("x-codex-window-id"))
+            .map(|(_, v)| v.clone())
+            .expect("second call must include x-codex-window-id");
+
+        // Stable across calls for this process.
+        assert_eq!(first_id, second_id);
+        // Valid UUIDv4.
+        let parsed = uuid::Uuid::parse_str(&first_id).expect("window id is a valid UUID");
+        assert_eq!(parsed.get_version_num(), 4);
+    }
+
+    /// Non-Codex providers must not receive `x-codex-window-id` — it is a
+    /// Codex-specific identity header.
+    #[test]
+    fn test_get_headers_non_codex_omits_window_id() {
+        let provider = Provider {
+            id: ProviderId::OPENAI,
+            provider_type: forge_domain::ProviderType::Llm,
+            response: Some(ProviderResponse::OpenAI),
+            url: Url::parse("https://api.openai.com/v1/chat/completions").unwrap(),
+            credential: make_credential(ProviderId::OPENAI, "test-token"),
+            custom_headers: None,
+            auth_methods: vec![],
+            url_params: vec![],
+            models: None,
+        };
+
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new() });
+        let provider_impl =
+            OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
+
+        let actual = provider_impl
+            .get_headers_for_conversation(Some("conv-1"))
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("x-codex-window-id"))
+            .cloned();
+
+        assert_eq!(actual, None);
+    }
+
+    /// `x-responsesapi-include-timing-metrics` is opt-in. Default config
+    /// (`openai_responses_timing_metrics = None`) must not send it.
+    #[test]
+    fn test_get_headers_codex_omits_timing_metrics_by_default() {
+        let provider = Provider {
+            id: ProviderId::CODEX,
+            provider_type: forge_domain::ProviderType::Llm,
+            response: Some(ProviderResponse::OpenAI),
+            url: Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap(),
+            credential: make_credential(ProviderId::CODEX, "test-token"),
+            custom_headers: None,
+            auth_methods: vec![],
+            url_params: vec![],
+            models: None,
+        };
+
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new() });
+        let provider_impl =
+            OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
+
+        let actual = provider_impl
+            .get_headers_for_conversation(Some("conv-1"))
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("x-responsesapi-include-timing-metrics"))
+            .cloned();
+
+        assert_eq!(actual, None);
     }
 
     /// On Unix the freshly-generated file must be `0o600` (owner

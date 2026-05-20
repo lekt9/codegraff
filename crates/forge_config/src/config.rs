@@ -329,6 +329,14 @@ pub struct ForgeConfig {
     #[serde(default = "default_true")]
     pub openai_responses_websocket: bool,
 
+    /// When `true`, opt into per-turn timing metrics on Codex Responses-API
+    /// requests by sending `x-responsesapi-include-timing-metrics: true`.
+    /// Mirrors codex-rs `build_websocket_headers`'s conditional header.
+    /// Defaults to `false` so the field is only on the wire when explicitly
+    /// requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openai_responses_timing_metrics: Option<bool>,
+
     /// When false, the asynchronous conversation-title generator is disabled.
     /// Title generation runs in parallel with the main agent turn and is
     /// useful for browsing conversations later in interactive mode, but it

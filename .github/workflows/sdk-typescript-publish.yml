@@ -88,8 +88,12 @@ jobs:
             # queued for an hour+. macos-latest is Apple Silicon and cross-
             # compiles to x86_64-apple-darwin via the macOS SDK natively.
             os: macos-latest
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
+          # NOTE: x86_64-unknown-linux-gnu intentionally NOT in this matrix.
+          # bare ubuntu-latest produces a .node that requires GLIBC 2.38
+          # (Ubuntu 24.04 default), which fails to load on Vercel sandbox
+          # (GLIBC 2.34), RHEL 9, Amazon Linux 2023, etc. The build-linux
+          # job below runs in a debian-bullseye container (GLIBC 2.31) so
+          # the resulting .node is broadly compatible.
           - target: x86_64-pc-windows-msvc
             os: windows-latest
     steps:
@@ -134,9 +138,48 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-linux:
+    name: build (x86_64-unknown-linux-gnu)
+    needs: verify-tag
+    runs-on: ubuntu-latest
+    # Debian Bullseye = GLIBC 2.31, broadly compatible with every
+    # production Linux deployment (Vercel sandbox, RHEL 9, Amazon Linux
+    # 2/2023, Debian 11+, Ubuntu 20.04+).
+    container: ghcr.io/napi-rs/napi-rs/nodejs-rust:lts-debian
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install protoc (apt)
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends protobuf-compiler
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+          shared-key: sdk-typescript-x86_64-unknown-linux-gnu
+
+      - name: Install npm dependencies
+        working-directory: sdk/typescript
+        run: npm ci
+
+      - name: Build native addon (linux x64 gnu)
+        working-directory: sdk/typescript
+        run: npm run build -- --target x86_64-unknown-linux-gnu
+
+      - name: Upload .node artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bindings-x86_64-unknown-linux-gnu
+          path: sdk/typescript/codegraff-sdk.*.node
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: publish to npm
-    needs: [verify-tag, build]
+    needs: [verify-tag, build, build-linux]
     runs-on: ubuntu-latest
     environment:
       name: npm-publish

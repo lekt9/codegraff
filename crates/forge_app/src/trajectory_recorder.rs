@@ -413,4 +413,76 @@ mod tests {
         let events = repo.list("conv", "child").await.unwrap();
         assert_eq!(events[0].parent_agent_id.as_deref(), Some("root"));
     }
+
+    /// Regression test for #33 — when a parent agent dispatches a subagent
+    /// via the Task tool, both should write to the *same* `TrajectoryRepo`
+    /// under distinct `(conversation_id, agent_id)` scopes. Listing the
+    /// full conversation should return events from BOTH agents, and the
+    /// child's rows should carry `parent_agent_id` pointing at the parent.
+    /// Before the fix the child run silently bypassed the recorder and
+    /// only the parent's events were persisted.
+    #[tokio::test]
+    async fn parent_and_child_recorders_share_conversation_trajectory() {
+        let repo = Arc::new(FakeRepo::default());
+
+        let parent = TrajectoryRecorder::new(
+            repo.clone(),
+            "conv-1",
+            "agent-parent",
+            None,
+            0,
+        );
+        let child = TrajectoryRecorder::new(
+            repo.clone(),
+            "conv-1",
+            "agent-child",
+            Some("agent-parent".into()),
+            0,
+        );
+
+        // Parent makes a tool call (the Task dispatch itself).
+        parent.record_tool_call(&make_tool_call("forge_tool_task")).await;
+        // Child does its own work inside the subagent run.
+        child.record_tool_call(&make_tool_call("read")).await;
+        child
+            .record_tool_result(&make_tool_call("read"), &make_tool_result("read", false))
+            .await;
+
+        let all = repo.list_for_conversation("conv-1").await.unwrap();
+
+        let mut distinct_agents: Vec<&str> =
+            all.iter().map(|e| e.agent_id.as_str()).collect();
+        distinct_agents.sort();
+        distinct_agents.dedup();
+        assert_eq!(
+            distinct_agents,
+            vec!["agent-child", "agent-parent"],
+            "both parent and child agent_ids must appear in the conversation trajectory"
+        );
+
+        let child_rows: Vec<&TrajectoryEvent> = all
+            .iter()
+            .filter(|e| e.agent_id == "agent-child")
+            .collect();
+        assert!(!child_rows.is_empty(), "expected child rows in trajectory");
+        for row in &child_rows {
+            assert_eq!(
+                row.parent_agent_id.as_deref(),
+                Some("agent-parent"),
+                "every child row must reference its parent agent_id"
+            );
+        }
+
+        let parent_rows: Vec<&TrajectoryEvent> = all
+            .iter()
+            .filter(|e| e.agent_id == "agent-parent")
+            .collect();
+        assert!(!parent_rows.is_empty(), "expected parent rows in trajectory");
+        for row in &parent_rows {
+            assert!(
+                row.parent_agent_id.is_none(),
+                "parent (root) rows must not have parent_agent_id"
+            );
+        }
+    }
 }

@@ -52,6 +52,10 @@ pub struct ForgeApp<S> {
     /// concrete TrajectoryRepo in scope) and threaded through to the
     /// orchestrator so the bound doesn't have to live on `S`.
     trajectory_recorder: Option<Arc<crate::TrajectoryRecorder>>,
+    /// Raw trajectory backend used by `AgentExecutor` to build *child*
+    /// recorders when subagents are dispatched (issue #33). Set alongside
+    /// `trajectory_recorder` by the API layer.
+    trajectory_repo: Option<Arc<dyn crate::TrajectoryRepo>>,
 }
 
 impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ForgeApp<S> {
@@ -61,6 +65,7 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ForgeAp
             tool_registry: ToolRegistry::new(services.clone()),
             services,
             trajectory_recorder: None,
+            trajectory_repo: None,
         }
     }
 
@@ -72,6 +77,22 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ForgeAp
         recorder: Option<Arc<crate::TrajectoryRecorder>>,
     ) -> Self {
         self.trajectory_recorder = recorder;
+        self
+    }
+
+    /// Attach the raw trajectory backend so subagent dispatches can build
+    /// their own child recorders. Builder-style. Mirrors
+    /// `with_trajectory_recorder` and is typically set in the same chain.
+    /// Threaded through to the embedded `ToolRegistry`'s `AgentExecutor`
+    /// so the wiring happens at construction time without adding a
+    /// `TrajectoryRepo` bound to `S`. See issue #33.
+    #[must_use]
+    pub fn with_trajectory_repo(
+        mut self,
+        repo: Option<Arc<dyn crate::TrajectoryRepo>>,
+    ) -> Self {
+        self.trajectory_repo = repo.clone();
+        self.tool_registry = self.tool_registry.with_trajectory_repo(repo);
         self
     }
 

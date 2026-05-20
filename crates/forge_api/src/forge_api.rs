@@ -157,15 +157,21 @@ impl<
             .await
             .unwrap_or(0);
         let recorder = Arc::new(forge_app::TrajectoryRecorder::new(
-            trajectory_repo,
+            trajectory_repo.clone(),
             chat.conversation_id.to_string(),
             agent_id.as_str().to_string(),
             None,
             initial_seq,
         ));
 
+        // Also thread the raw repo so AgentExecutor (issue #33) can build
+        // child recorders when subagents are dispatched. Without this,
+        // /trace only sees the parent agent's tool calls; with it, every
+        // dispatched child's internal tool calls get persisted under the
+        // child's own `(conversation_id, agent_id)`.
         self.app()
             .with_trajectory_recorder(Some(recorder))
+            .with_trajectory_repo(Some(trajectory_repo))
             .chat(agent_id, chat)
             .await
     }

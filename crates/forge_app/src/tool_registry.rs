@@ -42,6 +42,19 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ToolReg
         }
     }
 
+    /// Threads the trajectory backend down to the embedded `AgentExecutor`
+    /// so child-agent dispatches can construct their own recorders. See
+    /// `ForgeApp::with_trajectory_repo` for the full plumbing path.
+    /// Builder-style; returns self so callers can chain.
+    #[must_use]
+    pub fn with_trajectory_repo(
+        mut self,
+        repo: Option<Arc<dyn crate::TrajectoryRepo>>,
+    ) -> Self {
+        self.agent_executor = self.agent_executor.with_trajectory_repo(repo);
+        self
+    }
+
     async fn call_with_timeout<F, Fut>(
         &self,
         tool_name: &ToolName,
@@ -108,6 +121,7 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ToolReg
             // Special handling for Task tool - delegate to AgentExecutor
             if let ToolCatalog::Task(task_input) = tool_input {
                 let executor = self.agent_executor.clone();
+                let parent_agent_id = agent.id.clone();
                 let session_id = task_input.session_id.clone();
                 let agent_id = task_input.agent_id.clone();
                 let model_override = task_input
@@ -123,12 +137,14 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ToolReg
                 // NOTE: Agents should not timeout
                 let outputs = join_all(task_input.tasks.into_iter().map(|task| {
                     let agent_id = agent_id.clone();
+                    let parent_agent_id = parent_agent_id.clone();
                     let executor = executor.clone();
                     let model_override = model_override.clone();
                     async move {
                         executor
                             .execute(
                                 AgentId::new(&agent_id),
+                                parent_agent_id,
                                 task,
                                 context,
                                 conversation_id,
@@ -179,14 +195,23 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ToolReg
             // Handle agent delegation tool calls
             let agent_input = AgentInput::try_from(&input)?;
             let executor = self.agent_executor.clone();
+            let parent_agent_id = agent.id.clone();
             let agent_name = input.name.as_str().to_string();
             // NOTE: Agents should not timeout
             let outputs = join_all(agent_input.tasks.into_iter().map(|task| {
                 let agent_name = agent_name.clone();
+                let parent_agent_id = parent_agent_id.clone();
                 let executor = executor.clone();
                 async move {
                     executor
-                        .execute(AgentId::new(&agent_name), task, context, None, None)
+                        .execute(
+                            AgentId::new(&agent_name),
+                            parent_agent_id,
+                            task,
+                            context,
+                            None,
+                            None,
+                        )
                         .await
                 }
             }))

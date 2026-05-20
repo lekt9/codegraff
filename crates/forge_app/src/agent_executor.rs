@@ -11,16 +11,42 @@ use futures::StreamExt;
 use tokio::sync::RwLock;
 
 use crate::error::Error;
-use crate::{AgentRegistry, ConversationService, EnvironmentInfra, Services};
+use crate::{
+    AgentRegistry, ConversationService, EnvironmentInfra, Services, TrajectoryRecorder,
+    TrajectoryRepo,
+};
 #[derive(Clone)]
 pub struct AgentExecutor<S> {
     services: Arc<S>,
     pub tool_agents: Arc<RwLock<Option<Vec<ToolDefinition>>>>,
+    /// Optional trajectory backend used to build a *child* recorder when a
+    /// subagent is dispatched. Threaded in by `ForgeApp::with_trajectory_recorder`
+    /// at the same time the parent's recorder is set, so we don't have to
+    /// add a `TrajectoryRepo` trait bound to every callsite that constructs
+    /// a `ToolRegistry`. `None` disables child recording (e.g. tests that
+    /// don't care about telemetry).
+    trajectory_repo: Option<Arc<dyn TrajectoryRepo>>,
 }
 
 impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> AgentExecutor<S> {
     pub fn new(services: Arc<S>) -> Self {
-        Self { services, tool_agents: Arc::new(RwLock::new(None)) }
+        Self {
+            services,
+            tool_agents: Arc::new(RwLock::new(None)),
+            trajectory_repo: None,
+        }
+    }
+
+    /// Wires in the trajectory backend used to record child-agent runs.
+    /// Mirrors the recorder construction in `ForgeAPI::chat` — the only
+    /// place in the workspace that has a concrete `TrajectoryRepo` in
+    /// scope. Callers that don't have a repo (e.g. unit tests of the
+    /// blanket `AgentService` impl) skip this and child runs go
+    /// unrecorded.
+    #[must_use]
+    pub fn with_trajectory_repo(mut self, repo: Option<Arc<dyn TrajectoryRepo>>) -> Self {
+        self.trajectory_repo = repo;
+        self
     }
 
     /// Returns a list of tool definitions for all available agents.
@@ -35,13 +61,21 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> AgentEx
     }
 
     /// Executes an agent tool call by creating a new chat request for the
-    /// Executes an agent tool call by creating a new chat request for the
     /// specified agent. If conversation_id is provided, the agent will reuse
     /// that conversation, maintaining context across invocations. Otherwise,
     /// a new conversation is created.
+    ///
+    /// `parent_agent_id` is the dispatching agent's id — recorded on the
+    /// child's trajectory rows so `/trace` can render the child indented
+    /// under the parent's Task dispatch (issue #33). For recursive
+    /// subagent dispatches (child → grandchild), the parent here is the
+    /// child whose Task tool fired, so the grandchild's
+    /// `parent_agent_id` is the child's id, matching the chain
+    /// `/trace` walks.
     pub async fn execute(
         &self,
         agent_id: AgentId,
+        parent_agent_id: AgentId,
         task: String,
         ctx: &ToolCallContext,
         conversation_id: Option<ConversationId>,
@@ -79,8 +113,41 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> AgentEx
                 .await?;
             conversation
         };
-        // Execute the request through the ForgeApp
-        let app = crate::ForgeApp::new(self.services.clone());
+
+        // Build a child trajectory recorder so the child agent's internal
+        // tool calls flow into `trajectory_events` under its own
+        // `(conversation_id, agent_id)`, with `parent_agent_id` linking
+        // back to the dispatching agent. Mirrors the recorder construction
+        // in `ForgeAPI::chat`. Recording is best-effort: errors are
+        // swallowed inside the recorder so a telemetry failure never
+        // aborts the run.
+        //
+        // When `trajectory_repo` is `None` (e.g. unit tests or the bare
+        // `AgentService::call` path), the child run is simply unrecorded.
+        let child_recorder = match &self.trajectory_repo {
+            Some(repo) => {
+                let initial_seq = repo
+                    .next_seq_for(&conversation.id.to_string(), agent_id.as_str())
+                    .await
+                    .unwrap_or(0);
+                Some(Arc::new(TrajectoryRecorder::new(
+                    repo.clone(),
+                    conversation.id.to_string(),
+                    agent_id.as_str().to_string(),
+                    Some(parent_agent_id.as_str().to_string()),
+                    initial_seq,
+                )))
+            }
+            None => None,
+        };
+
+        // Execute the request through the ForgeApp, threading the child
+        // recorder + repo so the orchestrator's tool-call recording for the
+        // child hangs off the child's agent id, and so any grandchild
+        // dispatches build their own recorders against the same backend.
+        let app = crate::ForgeApp::new(self.services.clone())
+            .with_trajectory_recorder(child_recorder)
+            .with_trajectory_repo(self.trajectory_repo.clone());
         let mut chat_request = ChatRequest::new(Event::new(task.clone()), conversation.id);
         if let Some(m) = model_override {
             chat_request = chat_request.model_override(m);

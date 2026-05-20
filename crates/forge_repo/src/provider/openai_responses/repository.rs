@@ -849,7 +849,48 @@ fn build_codex_client_metadata(
         "x-codex-window-id".to_string(),
         process_window_id().to_string(),
     );
+
+    // W3C Trace Context. Mirrors upstream codex's
+    // `response_create_client_metadata()`, which injects `traceparent` and
+    // `tracestate` so the chatgpt.com Codex backend can correlate our
+    // requests with downstream logs/spans. We don't yet have an
+    // OpenTelemetry SDK on our side, so we generate a fresh trace_id +
+    // span_id per request — when we later wire OTel in, this is the only
+    // place that needs to read from the active span context.
+    let (traceparent, tracestate) = generate_trace_context();
+    metadata.insert("traceparent".to_string(), traceparent);
+    metadata.insert("tracestate".to_string(), tracestate);
     Some(metadata)
+}
+
+/// Generates a fresh W3C Trace Context (`traceparent`, `tracestate`) pair
+/// per request.
+///
+/// `traceparent` follows the W3C v00 format: `00-<trace_id>-<span_id>-<flags>`.
+/// `trace_id` is 16 hex bytes (32 hex chars), `span_id` is 8 hex bytes
+/// (16 hex chars), `flags` is `01` (sampled). `tracestate` carries the
+/// `codegraff` vendor identifier so chatgpt.com logs can attribute the
+/// trace back to our client.
+///
+/// We reuse `uuid::Uuid::new_v4()` (already a workspace dep, used by the
+/// installation/window-id helpers above) instead of pulling `rand` for the
+/// 24 random bytes — UUID v4 internally uses the same getrandom-backed
+/// entropy source. `trace_id` consumes one UUID's 16 bytes; `span_id`
+/// uses the first 8 bytes of a second UUID.
+///
+/// When/if we ship an OpenTelemetry SDK on the client side, this function
+/// becomes the single integration point: read the active span's context
+/// instead of generating fresh values. Until then, fresh values are valid
+/// W3C trace context but don't correlate across our internal requests.
+fn generate_trace_context() -> (String, String) {
+    let trace_id = uuid::Uuid::new_v4().as_bytes().to_owned();
+    let span_uuid = uuid::Uuid::new_v4();
+    let span_id: [u8; 8] = span_uuid.as_bytes()[0..8]
+        .try_into()
+        .expect("UUID has 16 bytes; slice of 8 always fits");
+    let traceparent = format!("00-{}-{}-01", hex::encode(trace_id), hex::encode(span_id));
+    let tracestate = "codegraff=1".to_string();
+    (traceparent, tracestate)
 }
 
 /// Serializes a Responses API request to JSON, optionally injecting a
@@ -2168,10 +2209,67 @@ mod tests {
 
         assert!(actual.contains_key("x-codex-installation-id"));
         assert!(actual.contains_key("x-codex-window-id"));
+        assert!(actual.contains_key("traceparent"));
+        assert!(actual.contains_key("tracestate"));
         let window_id = actual.get("x-codex-window-id").expect("window id");
         assert!(
             window_id.ends_with(":0"),
             "expected `<uuid>:0` window-id format, got {window_id}"
+        );
+    }
+
+    /// `traceparent` follows W3C v00: `00-<32 hex>-<16 hex>-01`.
+    /// Mirrors upstream codex's `response_create_client_metadata`.
+    #[test]
+    fn test_build_codex_client_metadata_traceparent_has_w3c_v00_shape() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let env = forge_domain::Environment {
+            os: "test".into(),
+            cwd: dir.path().to_path_buf(),
+            home: Some(dir.path().to_path_buf()),
+            shell: "/bin/sh".into(),
+            base_path: dir.path().to_path_buf(),
+        };
+
+        let actual = build_codex_client_metadata(true, &env).expect("metadata for codex");
+        let traceparent = actual.get("traceparent").expect("traceparent");
+
+        let parts: Vec<&str> = traceparent.split('-').collect();
+        assert_eq!(parts.len(), 4, "expected 4 hyphen-separated parts: {traceparent}");
+        assert_eq!(parts[0], "00", "expected version 00");
+        assert_eq!(parts[1].len(), 32, "trace_id must be 32 hex chars");
+        assert_eq!(parts[2].len(), 16, "span_id must be 16 hex chars");
+        assert_eq!(parts[3], "01", "expected sampled flag");
+        assert!(parts[1].chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(parts[2].chars().all(|c| c.is_ascii_hexdigit()));
+
+        let tracestate = actual.get("tracestate").expect("tracestate");
+        assert!(
+            tracestate.contains("codegraff"),
+            "expected vendor identifier in tracestate: {tracestate}"
+        );
+    }
+
+    /// Each call must produce a fresh trace-id / span-id pair so distinct
+    /// turns are distinguishable in upstream logs.
+    #[test]
+    fn test_build_codex_client_metadata_generates_fresh_trace_context_per_call() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let env = forge_domain::Environment {
+            os: "test".into(),
+            cwd: dir.path().to_path_buf(),
+            home: Some(dir.path().to_path_buf()),
+            shell: "/bin/sh".into(),
+            base_path: dir.path().to_path_buf(),
+        };
+
+        let first = build_codex_client_metadata(true, &env).expect("first metadata");
+        let second = build_codex_client_metadata(true, &env).expect("second metadata");
+
+        assert_ne!(
+            first.get("traceparent"),
+            second.get("traceparent"),
+            "traceparent must vary per call"
         );
     }
 

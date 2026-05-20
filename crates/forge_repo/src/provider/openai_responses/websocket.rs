@@ -515,6 +515,15 @@ fn map_connect_error(error: WsError, websocket_url: &Url) -> anyhow::Error {
     ConnectError::with_source(websocket_url, source).into()
 }
 
+/// `OpenAI-Beta` value that gates the Codex Responses WebSocket protocol.
+///
+/// Mirrors codex-rs's `build_websocket_headers()` in
+/// `codex-rs/core/src/client.rs`. Without this header on the WebSocket
+/// upgrade request the chatgpt.com Codex backend declines the upgrade and
+/// the caller falls back to HTTP/SSE for the rest of the process (because
+/// `OpenAIResponsesProvider::mark_ws_disabled` is sticky).
+pub(super) const OPENAI_BETA_RESPONSES_WEBSOCKETS: &str = "responses_websockets=2026-02-06";
+
 fn websocket_request(websocket_url: &Url, headers: HeaderMap) -> anyhow::Result<http::Request<()>> {
     let mut request = websocket_url
         .as_str()
@@ -536,6 +545,18 @@ fn websocket_request(websocket_url: &Url, headers: HeaderMap) -> anyhow::Result<
         };
         request_headers.append(name, value);
     }
+
+    // Mirrors codex-rs `build_websocket_headers()`. Only set when the caller
+    // hasn't supplied their own `OpenAI-Beta` value so a future
+    // provider-specific override (e.g. testing a newer protocol date) can
+    // still take precedence.
+    if !request_headers.contains_key("openai-beta") {
+        request_headers.insert(
+            reqwest::header::HeaderName::from_static("openai-beta"),
+            reqwest::header::HeaderValue::from_static(OPENAI_BETA_RESPONSES_WEBSOCKETS),
+        );
+    }
+
     Ok(request)
 }
 
@@ -722,6 +743,95 @@ mod tests {
 
         let expected = "Bearer test-key";
         assert_eq!(actual.headers().get("authorization").unwrap(), expected);
+    }
+
+    #[test]
+    fn test_websocket_request_sets_openai_beta_responses_websockets_header() {
+        // Mirrors codex-rs `build_websocket_headers()` — the chatgpt.com
+        // Codex backend declines WebSocket upgrades that don't carry this
+        // beta gate.
+        let fixture_url =
+            Url::parse("wss://chatgpt.com/backend-api/codex/responses").unwrap();
+        let fixture_headers = HeaderMap::new();
+
+        let actual = websocket_request(&fixture_url, fixture_headers).unwrap();
+
+        let expected = OPENAI_BETA_RESPONSES_WEBSOCKETS;
+        assert_eq!(actual.headers().get("openai-beta").unwrap(), expected);
+    }
+
+    #[test]
+    fn test_websocket_request_preserves_caller_supplied_openai_beta_header() {
+        // If the caller has already pinned a different OpenAI-Beta value (for
+        // example to test a newer protocol date), the default must not
+        // overwrite it.
+        let fixture_url = Url::parse("wss://api.openai.com/v1/responses").unwrap();
+        let mut fixture_headers = HeaderMap::new();
+        fixture_headers.insert(
+            "openai-beta",
+            "responses_websockets=2099-01-01".parse().unwrap(),
+        );
+
+        let actual = websocket_request(&fixture_url, fixture_headers).unwrap();
+
+        let expected = "responses_websockets=2099-01-01";
+        assert_eq!(actual.headers().get("openai-beta").unwrap(), expected);
+    }
+
+    /// End-to-end test that the OpenAI-Beta header survives the
+    /// `into_client_request()` + `connect_async()` round-trip and actually
+    /// shows up on the wire as part of the WebSocket upgrade request.
+    ///
+    /// Spins up a local `accept_hdr_async` server, lets `Session::take_socket`
+    /// open a real TCP+WS handshake against it, and captures the headers
+    /// from inside the server-side handshake callback. This is the only way
+    /// to prove the header isn't silently stripped between
+    /// `request.headers_mut().insert(...)` and what tungstenite serializes
+    /// onto the socket.
+    #[tokio::test]
+    async fn test_websocket_upgrade_actually_transmits_openai_beta_header() {
+        use std::sync::{Arc, Mutex};
+
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::accept_hdr_async;
+        use tokio_tungstenite::tungstenite::handshake::server::{
+            ErrorResponse, Request as ServerRequest, Response as ServerResponse,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let captured: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let captured_clone = captured.clone();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let _ = accept_hdr_async(
+                stream,
+                move |req: &ServerRequest,
+                      response: ServerResponse|
+                      -> std::result::Result<ServerResponse, ErrorResponse> {
+                    *captured_clone.lock().unwrap() = req
+                        .headers()
+                        .get("openai-beta")
+                        .and_then(|v| v.to_str().ok())
+                        .map(String::from);
+                    Ok(response)
+                },
+            )
+            .await;
+        });
+
+        let session = Session::default();
+        let url = Url::parse(&format!("ws://127.0.0.1:{port}/")).unwrap();
+        let headers = HeaderMap::new();
+        // Result intentionally ignored — we only care that the upgrade
+        // request reached the server, not whether the socket survives.
+        let _ = session.take_socket(&url, headers).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server).await;
+
+        let actual = captured.lock().unwrap().clone();
+        assert_eq!(actual.as_deref(), Some(OPENAI_BETA_RESPONSES_WEBSOCKETS));
     }
 
     #[test]

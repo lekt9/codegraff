@@ -1,6 +1,6 @@
 {
   "name": "@codegraff/sdk",
-  "version": "0.1.14",
+  "version": "0.2.0",
   "description": "TypeScript / Node SDK for the codegraff agent (N-API bindings).",
   "main": "lib.js",
   "types": "lib.d.ts",
@@ -35,7 +35,8 @@
     "smoke": "node examples/smoke.mjs",
     "demo": "tsx examples/agent-demo.ts",
     "compare": "tsx examples/compare.ts",
-    "benchmark": "tsx examples/benchmark.ts"
+    "benchmark": "tsx examples/benchmark.ts",
+    "postinstall": "node scripts/postinstall.cjs"
   },
   "devDependencies": {
     "@cursor/sdk": "^1.0.12",
@@ -43,16 +44,18 @@
     "tsx": "^4.20.0"
   },
   "optionalDependencies": {
-    "@codegraff/sdk-darwin-arm64": "0.1.14",
-    "@codegraff/sdk-darwin-x64": "0.1.14",
-    "@codegraff/sdk-linux-arm64-gnu": "0.1.14",
-    "@codegraff/sdk-linux-x64-gnu": "0.1.14",
-    "@codegraff/sdk-win32-x64-msvc": "0.1.14"
+    "@codegraff/sdk-darwin-arm64": "0.2.0",
+    "@codegraff/sdk-darwin-x64": "0.2.0",
+    "@codegraff/sdk-linux-arm64-gnu": "0.2.0",
+    "@codegraff/sdk-linux-x64-gnu": "0.2.0",
+    "@codegraff/sdk-win32-x64-msvc": "0.2.0"
   },
   "files": [
     "lib.js",
     "lib.d.ts",
     "index.js",
-    "index.d.ts"
+    "index.d.ts",
+    "scripts/",
+    "bin/"
   ]
 }

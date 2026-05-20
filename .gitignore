@@ -57,3 +57,4 @@ bench/__pycache__
 .ai/
 slides/
 .codex/
+sdk/typescript/bin/

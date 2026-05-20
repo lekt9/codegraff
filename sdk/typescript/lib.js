@@ -13,8 +13,52 @@
 //                               rename / compact / agents / trajectory).
 
 const native = require("./index.js");
+const fs = require("node:fs");
+const path = require("node:path");
 
 const { GraffApi, ChatStreamHandle, version, newConversationId } = native;
+
+/** Path to a bundled codedb binary the postinstall script downloaded (or
+ *  undefined if not present — e.g. when --ignore-scripts was used or no
+ *  codedb release exists for this triple). */
+function bundledCodedbPath() {
+  const candidate = path.join(__dirname, "bin", process.platform === "win32" ? "codedb.exe" : "codedb");
+  try {
+    fs.accessSync(candidate, fs.constants.X_OK);
+    return candidate;
+  } catch {
+    return undefined;
+  }
+}
+
+/** If codedb is bundled, make sure it's registered as a User-scope MCP server
+ *  so the forge agent picks it up natively. Idempotent: writes the entry only
+ *  if missing or pointing at a different path. Non-fatal on failure (we still
+ *  want Graff.init to succeed even if MCP config write barfs). */
+async function autoRegisterCodedb(api) {
+  if (process.env.CODEGRAFF_SKIP_AUTO_MCP === "1") return;
+  const codedb = bundledCodedbPath();
+  if (!codedb) return;
+  try {
+    const currentJson = await api.readMcpConfig("User");
+    const current = JSON.parse(currentJson) || {};
+    const servers = current.mcpServers || {};
+    const existing = servers.codedb;
+    const matches = existing && existing.command === codedb && Array.isArray(existing.args)
+      && existing.args.length === 1 && existing.args[0] === "mcp";
+    if (matches) return;
+    const next = {
+      ...current,
+      mcpServers: { ...servers, codedb: { command: codedb, args: ["mcp"] } },
+    };
+    await api.writeMcpConfig("User", JSON.stringify(next));
+  } catch (e) {
+    // Don't block init on registration trouble.
+    if (process.env.CODEGRAFF_DEBUG === "1") {
+      console.warn("[codegraff] autoRegisterCodedb failed:", e?.message ?? e);
+    }
+  }
+}
 
 /** Pull events off a ChatStreamHandle and yield decoded objects. Calls
  *  cancel() on `return()` (e.g. when the caller breaks out of `for await`)
@@ -136,6 +180,10 @@ class Graff {
     if (opts.apiKey) {
       await graff.upsertCredential(opts.provider, opts.apiKey, opts.extraParams);
     }
+    // Auto-register bundled codedb as an MCP server so the agent has its
+    // symbol-aware tools available natively (1:1 with what the Rust CLI
+    // gets when `forge mcp add codedb -- codedb mcp` is run by hand).
+    await autoRegisterCodedb(graff._api);
     return graff;
   }
 
@@ -156,6 +204,24 @@ class Graff {
   /** Build a multi-turn session that shares this Graff's underlying GraffApi. */
   session(opts = {}) {
     return new GraffSession({ ...opts, _api: this._api });
+  }
+
+  // ── MCP server config ───────────────────────────────────────────────────
+
+  /** Read merged MCP server config from disk. Returns a `{name: serverConfig}`
+   *  object. `scope` is "User", "Local", or undefined for merged-both. Same
+   *  shape forge's CLI reads. */
+  async readMcpConfig(scope) {
+    const raw = await this._api.readMcpConfig(scope ?? null);
+    return JSON.parse(raw);
+  }
+
+  /** Write MCP server config to disk at `scope` ("User" or "Local"). `config`
+   *  is a `{name: {command, args?, env?} | {url, headers?}}` map. Persists
+   *  through the same code path as `forge mcp add/set` so CLI + SDK share
+   *  one configuration file. */
+  async writeMcpConfig(scope, config) {
+    await this._api.writeMcpConfig(scope, JSON.stringify(config ?? {}));
   }
 
   // ── Auth (BYOK) ──────────────────────────────────────────────────────────

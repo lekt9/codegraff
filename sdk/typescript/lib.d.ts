@@ -4,6 +4,11 @@
 import { GraffApi, ChatStreamHandle, newConversationId, version } from "./index.js";
 
 export { GraffApi, ChatStreamHandle, newConversationId, version };
+/** Shape of one entry in an MCP config map (forge_domain::McpServerConfig). */
+export type McpServerEntry =
+  | { command: string; args?: string[]; env?: Record<string, string>; timeout?: number; disable?: boolean }
+  | { url: string; headers?: Record<string, string>; timeout?: number; disable?: boolean };
+
 
 // ── Options ──────────────────────────────────────────────────────────────
 
@@ -153,6 +158,13 @@ export class Graff {
 
   /** Create a multi-turn session that shares this Graff's underlying GraffApi. */
   session(opts?: GraffSessionOptions): GraffSession;
+
+  /** Read merged MCP server config from disk. `scope` is "User" / "Local" /
+   *  undefined (merged-both, Local wins). */
+  readMcpConfig(scope?: "User" | "Local"): Promise<Record<string, McpServerEntry>>;
+  /** Write MCP server config at `scope`. Same persistence path as
+   *  `forge mcp add` / `forge mcp set`. */
+  writeMcpConfig(scope: "User" | "Local", config: Record<string, McpServerEntry>): Promise<void>;
 
   // Auth (BYOK)
   upsertCredential(

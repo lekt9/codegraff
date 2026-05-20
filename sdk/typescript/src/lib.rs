@@ -14,8 +14,8 @@ use forge_api::{API, ChatRequest, ForgeAPI};
 use forge_config::ForgeConfig;
 use forge_domain::{
     AgentId, ApiKey, ApiKeyResponse, AuthContext, AuthContextRequest, AuthContextResponse,
-    AuthMethod, ChatResponse, Conversation, ConversationId, Event, ModelId, ProviderId, URLParam,
-    URLParamValue,
+    AuthMethod, ChatResponse, Conversation, ConversationId, Event, McpConfig, ModelId,
+    ProviderId, Scope, URLParam, URLParamValue,
 };
 use forge_stream::MpscStream;
 use futures::StreamExt;
@@ -141,6 +141,51 @@ impl GraffApi {
     pub async fn remove_credential(&self, provider_id: String) -> Result<()> {
         let id: ProviderId = provider_id.into();
         self.inner.remove_provider(&id).await.map_err(map_err)?;
+        Ok(())
+    }
+
+    /// Read merged MCP server configuration from disk.
+    ///
+    /// `scope` is "User", "Local", or `None` to merge both (Local takes
+    /// precedence). The returned JSON string mirrors forge_domain's
+    /// `McpConfig` shape and is identical to what `forge mcp ls` consumes —
+    /// SDK and CLI users see the same config.
+    #[napi]
+    pub async fn read_mcp_config(&self, scope: Option<String>) -> Result<String> {
+        let scope_arg = match scope.as_deref() {
+            Some("User") | Some("user") => Some(Scope::User),
+            Some("Local") | Some("local") => Some(Scope::Local),
+            Some(other) => return Err(err(format!(
+                "invalid scope '{}': use 'User' or 'Local'", other
+            ))),
+            None => None,
+        };
+        let config = self.inner.read_mcp_config(scope_arg.as_ref()).await.map_err(map_err)?;
+        to_json(&config, "McpConfig")
+    }
+
+    /// Write MCP server configuration to disk at the given scope.
+    ///
+    /// `scope` is "User" (writes to `~/.forge/mcp.json`) or "Local"
+    /// (writes to `<cwd>/.forge/mcp.json`). `config_json` must
+    /// deserialize into forge_domain's `McpConfig` — a map of
+    /// `{ serverName: { command, args, env? } | { url, headers? } }`.
+    ///
+    /// Calling this mirrors `forge mcp add` / `forge mcp set`, so SDK
+    /// consumers register MCP servers (codedb, etc.) exactly the same
+    /// way CLI users do.
+    #[napi]
+    pub async fn write_mcp_config(&self, scope: String, config_json: String) -> Result<()> {
+        let scope = match scope.as_str() {
+            "User" | "user" => Scope::User,
+            "Local" | "local" => Scope::Local,
+            other => return Err(err(format!(
+                "invalid scope '{}': use 'User' or 'Local'", other
+            ))),
+        };
+        let config: McpConfig = serde_json::from_str(&config_json)
+            .map_err(|e| err(format!("invalid McpConfig JSON: {e}")))?;
+        self.inner.write_mcp_config(&scope, &config).await.map_err(map_err)?;
         Ok(())
     }
 

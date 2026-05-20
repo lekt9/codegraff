@@ -6408,6 +6408,8 @@ mod tests {
                 supports_parallel_tool_calls: Some(true),
                 supports_reasoning: Some(true),
                 input_modalities: vec![InputModality::Text, InputModality::Image],
+                support_verbosity: None,
+                default_verbosity: None,
             },
         );
         let actual = format_model_option(1, &fixture);

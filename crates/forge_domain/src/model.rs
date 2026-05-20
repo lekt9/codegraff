@@ -4,6 +4,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum_macros::EnumString;
 
+use crate::Verbosity;
+
 /// Represents input modalities that a model can accept
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, EnumString)]
 #[serde(rename_all = "lowercase")]
@@ -35,6 +37,19 @@ pub struct Model {
     /// Input modalities supported by the model (defaults to text-only)
     #[serde(default = "default_input_modalities")]
     pub input_modalities: Vec<InputModality>,
+    /// Whether the model honours the OpenAI Responses-API `text.verbosity`
+    /// control. When `Some(false)`, the request builder must not send
+    /// `text.verbosity` even if the user / agent has it set; when `Some(true)`
+    /// or `None`, the field is sent. Mirrors upstream `openai/codex`'s
+    /// `support_verbosity` flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub support_verbosity: Option<bool>,
+    /// Default verbosity to send when the user / agent has not pinned a
+    /// value. Mirrors upstream `openai/codex`'s `default_verbosity` per-model
+    /// metadata. Most gpt-5.x models default to `low`; `gpt-5.4-mini`
+    /// defaults to `medium`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_verbosity: Option<Verbosity>,
 }
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]

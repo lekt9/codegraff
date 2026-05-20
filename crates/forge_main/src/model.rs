@@ -1242,6 +1242,8 @@ mod tests {
             supports_parallel_tool_calls: None,
             supports_reasoning: None,
             input_modalities: vec![InputModality::Text],
+            support_verbosity: None,
+            default_verbosity: None,
         }
     }
 

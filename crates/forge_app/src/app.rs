@@ -144,6 +144,7 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ForgeAp
 
         let selected_model = models.iter().find(|model| model.id == agent.model);
         let agent = agent.compaction_threshold(selected_model);
+        let agent = hydrate_verbosity_from_model(agent, selected_model);
 
         // Record the spawn diagnostic: this captures both what the caller
         // requested (Task-tool override, if any) and what the orchestrator
@@ -411,5 +412,150 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ForgeAp
             .await
             .into_iter()
             .collect::<anyhow::Result<Vec<_>>>()
+    }
+}
+
+/// Hydrates `agent.verbosity` from the selected model's per-model default.
+///
+/// Mirrors upstream `openai/codex`'s
+/// `verbosity = self.state.model_verbosity.or(model_info.default_verbosity)`
+/// pattern with the same `support_verbosity` gate. Precedence:
+///
+/// 1. `agent.verbosity` — already pinned by `ApplyConfig` if the user or
+///    agent set it explicitly.
+/// 2. `selected_model.default_verbosity` — applied by this function when the
+///    agent left it unset.
+/// 3. `None` — the request builder will omit `text.verbosity` entirely.
+///
+/// A model that explicitly sets `support_verbosity: false` strips any
+/// pinned verbosity so we don't ship an ignored field. We log a warning so
+/// users notice the discrepancy. `None` for `support_verbosity` (i.e. the
+/// model didn't say either way) is treated as "supported" — this preserves
+/// existing behaviour for non-Codex models that never carried this metadata.
+fn hydrate_verbosity_from_model(
+    mut agent: forge_domain::Agent,
+    selected_model: Option<&forge_domain::Model>,
+) -> forge_domain::Agent {
+    if let Some(model) = selected_model {
+        if model.support_verbosity == Some(false) {
+            if agent.verbosity.is_some() {
+                tracing::warn!(
+                    model = %agent.model.as_str(),
+                    "verbosity is set but ignored: model.support_verbosity = false"
+                );
+                agent.verbosity = None;
+            }
+        } else if agent.verbosity.is_none() {
+            agent.verbosity = model.default_verbosity;
+        }
+    }
+    agent
+}
+
+#[cfg(test)]
+mod hydrate_verbosity_tests {
+    use forge_domain::{Agent, AgentId, InputModality, Model, ModelId, ProviderId, Verbosity};
+    use pretty_assertions::assert_eq;
+
+    use super::hydrate_verbosity_from_model;
+
+    fn fixture_agent() -> Agent {
+        Agent::new(
+            AgentId::new("test"),
+            ProviderId::CODEX,
+            ModelId::new("gpt-5.4"),
+        )
+    }
+
+    fn fixture_model(
+        id: &str,
+        support_verbosity: Option<bool>,
+        default_verbosity: Option<Verbosity>,
+    ) -> Model {
+        Model {
+            id: ModelId::new(id),
+            name: None,
+            description: None,
+            context_length: None,
+            tools_supported: None,
+            supports_parallel_tool_calls: None,
+            supports_reasoning: None,
+            input_modalities: vec![InputModality::Text],
+            support_verbosity,
+            default_verbosity,
+        }
+    }
+
+    /// When the agent has no verbosity pinned and the model has a default,
+    /// the default flows onto the agent.
+    #[test]
+    fn test_hydrate_applies_model_default_when_agent_has_none() {
+        let model = fixture_model("gpt-5.4", Some(true), Some(Verbosity::Low));
+
+        let actual = hydrate_verbosity_from_model(fixture_agent(), Some(&model)).verbosity;
+
+        let expected = Some(Verbosity::Low);
+        assert_eq!(actual, expected);
+    }
+
+    /// User / agent precedence: if the agent already has a verbosity pinned
+    /// (typically from `ApplyConfig` or a per-agent override), the model's
+    /// default does not overwrite it.
+    #[test]
+    fn test_hydrate_preserves_agent_pinned_verbosity_over_model_default() {
+        let model = fixture_model("gpt-5.4-mini", Some(true), Some(Verbosity::Medium));
+        let agent = fixture_agent().verbosity(Verbosity::High);
+
+        let actual = hydrate_verbosity_from_model(agent, Some(&model)).verbosity;
+
+        let expected = Some(Verbosity::High);
+        assert_eq!(actual, expected);
+    }
+
+    /// `support_verbosity: false` strips any pinned verbosity so we don't
+    /// ship a field the model would ignore.
+    #[test]
+    fn test_hydrate_strips_verbosity_when_model_does_not_support_it() {
+        let model = fixture_model("legacy-model", Some(false), None);
+        let agent = fixture_agent().verbosity(Verbosity::Low);
+
+        let actual = hydrate_verbosity_from_model(agent, Some(&model)).verbosity;
+
+        assert_eq!(actual, None);
+    }
+
+    /// `support_verbosity: None` is treated as "supported" — preserves prior
+    /// behaviour for models that never carried this metadata.
+    #[test]
+    fn test_hydrate_treats_unknown_support_as_supported() {
+        let model = fixture_model("indifferent-model", None, None);
+        let agent = fixture_agent().verbosity(Verbosity::Low);
+
+        let actual = hydrate_verbosity_from_model(agent, Some(&model)).verbosity;
+
+        // No model default to fall back to, but the user-pinned value stays.
+        assert_eq!(actual, Some(Verbosity::Low));
+    }
+
+    /// When the model isn't found in the provider's catalog, hydration is a
+    /// no-op — whatever the agent had stays.
+    #[test]
+    fn test_hydrate_no_op_when_model_not_found() {
+        let agent = fixture_agent().verbosity(Verbosity::Medium);
+
+        let actual = hydrate_verbosity_from_model(agent, None).verbosity;
+
+        assert_eq!(actual, Some(Verbosity::Medium));
+    }
+
+    /// When neither side has a verbosity, the result is `None` — the request
+    /// builder will omit `text.verbosity` entirely.
+    #[test]
+    fn test_hydrate_remains_none_when_neither_agent_nor_model_specifies() {
+        let model = fixture_model("blank-model", Some(true), None);
+
+        let actual = hydrate_verbosity_from_model(fixture_agent(), Some(&model)).verbosity;
+
+        assert_eq!(actual, None);
     }
 }

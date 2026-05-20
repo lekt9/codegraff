@@ -76,7 +76,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       },
       {
         "id": "gpt-5.2-codex",
@@ -86,7 +88,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       },
       {
         "id": "gpt-5.1-codex",
@@ -96,7 +100,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       }
     ],
     "auth_methods": ["api_key"]
@@ -493,7 +499,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       },
       {
         "id": "gpt-5.2-chat-latest",
@@ -523,7 +531,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       },
       {
         "id": "gpt-5.4-2026-03-05",
@@ -553,7 +563,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "medium"
       },
       {
         "id": "gpt-5.4-nano",
@@ -2494,7 +2506,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       },
       {
         "id": "gpt-5.4-mini",
@@ -2504,7 +2518,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "medium"
       },
       {
         "id": "gpt-5.4",
@@ -2514,7 +2530,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       },
       {
         "id": "gpt-5.3-codex-spark",
@@ -2524,7 +2542,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text"]
+        "input_modalities": ["text"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       },
       {
         "id": "gpt-5.3-codex",
@@ -2534,7 +2554,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       },
       {
         "id": "gpt-5.2-codex",
@@ -2544,7 +2566,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       },
       {
         "id": "gpt-5.2",
@@ -2554,7 +2578,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       },
       {
         "id": "gpt-5.1-codex-max",
@@ -2564,7 +2590,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       },
       {
         "id": "gpt-5.1-codex",
@@ -2574,7 +2602,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       },
       {
         "id": "gpt-5.1-codex-mini",
@@ -2584,7 +2614,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "medium"
       },
       {
         "id": "codex-auto-review",
@@ -2594,7 +2626,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text"]
+        "input_modalities": ["text"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       }
     ],
     "auth_methods": [
@@ -2755,7 +2789,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       },
       {
         "id": "gpt-5.3-codex-spark",
@@ -2765,7 +2801,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       },
       {
         "id": "gpt-5.3-codex",
@@ -2775,7 +2813,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       },
       {
         "id": "gpt-5.2",
@@ -2785,7 +2825,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       },
       {
         "id": "gpt-5.2-codex",
@@ -2795,7 +2837,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       },
       {
         "id": "gpt-5.1",
@@ -2815,7 +2859,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       },
       {
         "id": "gpt-5.1-codex",
@@ -2825,7 +2871,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "low"
       },
       {
         "id": "gpt-5.1-codex-mini",
@@ -2835,7 +2883,9 @@
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,
-        "input_modalities": ["text", "image"]
+        "input_modalities": ["text", "image"],
+        "support_verbosity": true,
+        "default_verbosity": "medium"
       },
       {
         "id": "gpt-5",

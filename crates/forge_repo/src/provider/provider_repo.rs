@@ -948,6 +948,51 @@ mod tests {
         let expected = true;
         assert_eq!(actual, expected);
     }
+
+    /// Sanity-checks the verbosity metadata baked into the Codex models in
+    /// `provider.json`. Mirrors upstream `openai/codex` `models.json` for the
+    /// canonical models (gpt-5.4 / gpt-5.4-mini / gpt-5.3-codex / gpt-5.2)
+    /// and applies sensible per-mini defaults to the rest.
+    #[test]
+    fn test_codex_models_have_verbosity_metadata() {
+        use forge_domain::Verbosity;
+
+        let configs = get_provider_configs();
+        let codex = configs
+            .iter()
+            .find(|c| c.id == ProviderId::CODEX)
+            .expect("codex provider must exist");
+
+        let models = match &codex.models {
+            Some(Models::Hardcoded(models)) => models,
+            _ => panic!("Codex models must be a hard-coded catalog"),
+        };
+
+        // Every gpt-5.x and codex-* model must carry verbosity metadata. The
+        // assertion shape pairs each id with its expected default so any
+        // accidental edit shows up in the assertion diff rather than as a
+        // silent default.
+        let actual: Vec<(&str, Option<bool>, Option<Verbosity>)> = models
+            .iter()
+            .map(|m| (m.id.as_str(), m.support_verbosity, m.default_verbosity))
+            .collect();
+
+        let expected: Vec<(&str, Option<bool>, Option<Verbosity>)> = vec![
+            ("gpt-5.5", Some(true), Some(Verbosity::Low)),
+            ("gpt-5.4-mini", Some(true), Some(Verbosity::Medium)),
+            ("gpt-5.4", Some(true), Some(Verbosity::Low)),
+            ("gpt-5.3-codex-spark", Some(true), Some(Verbosity::Low)),
+            ("gpt-5.3-codex", Some(true), Some(Verbosity::Low)),
+            ("gpt-5.2-codex", Some(true), Some(Verbosity::Low)),
+            ("gpt-5.2", Some(true), Some(Verbosity::Low)),
+            ("gpt-5.1-codex-max", Some(true), Some(Verbosity::Low)),
+            ("gpt-5.1-codex", Some(true), Some(Verbosity::Low)),
+            ("gpt-5.1-codex-mini", Some(true), Some(Verbosity::Medium)),
+            ("codex-auto-review", Some(true), Some(Verbosity::Low)),
+        ];
+
+        assert_eq!(actual, expected);
+    }
 }
 
 #[cfg(test)]

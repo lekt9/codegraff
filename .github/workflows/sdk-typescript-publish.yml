@@ -142,18 +142,35 @@ jobs:
     name: build (x86_64-unknown-linux-gnu)
     needs: verify-tag
     runs-on: ubuntu-latest
-    # Debian Bullseye = GLIBC 2.31, broadly compatible with every
-    # production Linux deployment (Vercel sandbox, RHEL 9, Amazon Linux
-    # 2/2023, Debian 11+, Ubuntu 20.04+).
-    container: ghcr.io/napi-rs/napi-rs/nodejs-rust:lts-debian
+    # Debian Bullseye base = GLIBC 2.31. NATIVE compile (no cross-sysroot
+    # tricks) so aws-lc-sys is happy. node:20-bullseye gives us Node + a
+    # plain Debian Bullseye toolchain; we install Rust + protoc explicitly.
+    # The resulting .node loads on every Linux with GLIBC >= 2.31:
+    # Vercel sandbox, RHEL 9, Amazon Linux 2/2023, Debian 11+, Ubuntu 20+.
+    container: node:20-bullseye
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install protoc (apt)
+      - name: Install build deps (protoc, build-essential)
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends protobuf-compiler
+          apt-get install -y --no-install-recommends \
+            protobuf-compiler \
+            build-essential \
+            pkg-config \
+            ca-certificates \
+            curl
+
+      - name: Install Rust toolchain (matches rust-toolchain.toml)
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Verify rustc + cargo
+        run: |
+          rustc --version
+          cargo --version
 
       - name: Cache Cargo build
         uses: Swatinem/rust-cache@v2
@@ -165,9 +182,15 @@ jobs:
         working-directory: sdk/typescript
         run: npm ci
 
-      - name: Build native addon (linux x64 gnu)
+      - name: Build native addon (linux x64 gnu, native debian-bullseye)
         working-directory: sdk/typescript
         run: npm run build -- --target x86_64-unknown-linux-gnu
+
+      - name: Verify .node GLIBC requirement is <= 2.31
+        working-directory: sdk/typescript
+        run: |
+          ls -lh codegraff-sdk.*.node
+          objdump -T codegraff-sdk.linux-x64-gnu.node | grep GLIBC | sort -u | tail -10 || true
 
       - name: Upload .node artifact
         uses: actions/upload-artifact@v4

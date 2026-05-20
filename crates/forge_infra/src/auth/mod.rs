@@ -9,3 +9,4 @@ mod util;
 pub(crate) use mcp_credentials::*;
 pub(crate) use mcp_token_storage::*;
 pub use strategy::*;
+pub use util::refresh_access_token;

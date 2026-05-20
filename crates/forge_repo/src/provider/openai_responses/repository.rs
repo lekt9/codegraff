@@ -442,9 +442,46 @@ impl<T: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig>>
     ) -> ResultStream<ChatCompletionMessage, anyhow::Error> {
         let response = self
             .http
-            .http_post(&self.responses_url, Some(headers), json_bytes.into())
+            .http_post(
+                &self.responses_url,
+                Some(headers.clone()),
+                json_bytes.clone().into(),
+            )
             .await
             .with_context(|| format_http_context(None, "POST", &self.responses_url))?;
+
+        let status = response.status();
+
+        // 401 → reactive credential refresh + retry once. Mirrors upstream
+        // `openai/codex` `UnauthorizedRecovery` state machine: when the
+        // chatgpt.com Codex backend returns 401 on a long-running session,
+        // the access token has expired mid-flight. If we hold a refresh
+        // token, we exchange it for a new access token and retry the
+        // request with the new bearer header instead of bubbling
+        // "Unauthorized" up to the user.
+        //
+        // The new tokens are not persisted to disk in this PR — they live
+        // in-memory for the duration of this request. Persistent token
+        // refresh + proactive refresh-before-expiry is tracked in #89.
+        let response = if status == StatusCode::UNAUTHORIZED
+            && let Some(refreshed_access_token) = self.try_refresh_oauth_token().await
+        {
+            warn!(
+                url = %self.responses_url,
+                "Codex backend returned 401; refreshed OAuth access token and retrying once"
+            );
+            let refreshed_headers = swap_authorization_header(&headers, &refreshed_access_token);
+            self.http
+                .http_post(
+                    &self.responses_url,
+                    Some(refreshed_headers),
+                    json_bytes.into(),
+                )
+                .await
+                .with_context(|| format_http_context(None, "POST", &self.responses_url))?
+        } else {
+            response
+        };
 
         let status = response.status();
         if !status.is_success() {
@@ -572,6 +609,45 @@ impl<T: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig>>
     fn mark_ws_disabled(&self) -> bool {
         !self.ws_disabled.swap(true, Ordering::AcqRel)
     }
+
+    /// Attempts to exchange the credential's refresh token for a new access
+    /// token via the OAuth token endpoint configured on the credential.
+    ///
+    /// Returns `Some(access_token)` on success and `None` when:
+    /// - The credential is not OAuth-based, or
+    /// - There is no refresh token, or
+    /// - The token endpoint rejects the refresh (e.g. revoked/reused).
+    ///
+    /// The new tokens are *not* persisted to disk by this method — the
+    /// caller uses the returned access token only for the in-flight retry.
+    /// Persistent refresh + proactive-before-expiry is tracked in #89.
+    async fn try_refresh_oauth_token(&self) -> Option<String> {
+        let credential = self.provider.credential.as_ref()?;
+        let (tokens, config) = match &credential.auth_details {
+            forge_domain::AuthDetails::OAuth { tokens, config } => (tokens, config),
+            forge_domain::AuthDetails::OAuthWithApiKey { tokens, config, .. } => (tokens, config),
+            _ => return None,
+        };
+        let refresh_token = tokens.refresh_token.as_ref()?.to_string();
+        match forge_infra::refresh_access_token(config, &refresh_token).await {
+            Ok(response) => {
+                let access_token = response.access_token;
+                if access_token.trim().is_empty() {
+                    None
+                } else {
+                    Some(access_token)
+                }
+            }
+            Err(error) => {
+                warn!(
+                    url = %self.responses_url,
+                    error = %error,
+                    "Failed to refresh Codex OAuth access token after 401"
+                );
+                None
+            }
+        }
+    }
 }
 
 fn is_truthy(value: &str) -> bool {
@@ -579,6 +655,22 @@ fn is_truthy(value: &str) -> bool {
         value.trim().to_ascii_lowercase().as_str(),
         "1" | "true" | "yes" | "on"
     )
+}
+
+/// Returns a clone of `headers` with the `Authorization` header replaced by
+/// `Bearer <new_access_token>`. Used by the 401-recovery retry path to swap
+/// in a freshly-refreshed access token without rebuilding every other
+/// header (Codex identity, OpenAI-Beta, etc.).
+fn swap_authorization_header(
+    headers: &reqwest::header::HeaderMap,
+    new_access_token: &str,
+) -> reqwest::header::HeaderMap {
+    let mut updated = headers.clone();
+    let bearer = format!("Bearer {new_access_token}");
+    if let Ok(value) = reqwest::header::HeaderValue::from_str(&bearer) {
+        updated.insert(reqwest::header::AUTHORIZATION, value);
+    }
+    updated
 }
 
 
@@ -2548,6 +2640,217 @@ mod tests {
             "missing body: {err_str}"
         );
         assert!(err_str.contains("/v1/responses"), "missing url: {err_str}");
+        Ok(())
+    }
+
+    /// Helper that builds a Provider with an OAuth credential whose
+    /// `token_url` points at the supplied mockito server, so the 401 retry
+    /// path can be exercised without hitting a real OAuth endpoint.
+    #[cfg(test)]
+    fn make_codex_oauth_provider(
+        codex_url: &str,
+        token_url_str: &str,
+        access_token: &str,
+        refresh_token: Option<&str>,
+    ) -> Provider<Url> {
+        Provider {
+            id: ProviderId::CODEX,
+            provider_type: forge_domain::ProviderType::Llm,
+            response: Some(ProviderResponse::OpenAI),
+            url: Url::parse(codex_url).unwrap(),
+            credential: Some(forge_domain::AuthCredential {
+                id: ProviderId::CODEX,
+                auth_details: forge_domain::AuthDetails::OAuth {
+                    tokens: forge_domain::OAuthTokens::new(
+                        access_token,
+                        refresh_token,
+                        chrono::Utc::now() + chrono::Duration::hours(1),
+                    ),
+                    config: forge_domain::OAuthConfig {
+                        auth_url: Url::parse("https://auth.openai.com/oauth/auth").unwrap(),
+                        token_url: Url::parse(token_url_str).unwrap(),
+                        client_id: forge_domain::ClientId::from("test-codex-client".to_string()),
+                        scopes: vec!["openid".to_string()],
+                        redirect_uri: None,
+                        use_pkce: false,
+                        token_refresh_url: None,
+                        custom_headers: None,
+                        extra_auth_params: None,
+                    },
+                },
+                url_params: HashMap::new(),
+            }),
+            custom_headers: None,
+            auth_methods: vec![forge_domain::AuthMethod::CodexDevice(
+                forge_domain::OAuthConfig {
+                    auth_url: Url::parse("https://auth.openai.com/oauth/auth").unwrap(),
+                    token_url: Url::parse(token_url_str).unwrap(),
+                    client_id: forge_domain::ClientId::from("test-codex-client".to_string()),
+                    scopes: vec!["openid".to_string()],
+                    redirect_uri: None,
+                    use_pkce: false,
+                    token_refresh_url: None,
+                    custom_headers: None,
+                    extra_auth_params: None,
+                },
+            )],
+            url_params: vec![],
+            models: None,
+        }
+    }
+
+    /// Mirrors upstream `openai/codex` `UnauthorizedRecovery`: when the
+    /// chatgpt.com Codex backend returns 401, the provider must refresh its
+    /// OAuth access token via the credential's `token_url` and retry the
+    /// original request once with the new bearer header. End-to-end
+    /// behavioural test using mockito.
+    #[tokio::test]
+    async fn test_codex_provider_refreshes_oauth_token_on_401_and_retries() -> anyhow::Result<()> {
+        let mut fixture = MockServer::new().await;
+
+        let mock_401 = fixture
+            .server()
+            .mock("POST", "/backend-api/codex/responses")
+            .match_header("authorization", "Bearer old-access-token")
+            .with_status(401)
+            .with_body("{}")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let token_response = serde_json::json!({
+            "access_token": "fresh-access-token",
+            "token_type": "Bearer",
+            "expires_in": 3600
+        })
+        .to_string();
+        let mock_token = fixture
+            .server()
+            .mock("POST", "/oauth/token")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(token_response)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let success_events = vec![
+            "event: response.output_text.delta".to_string(),
+            format!(
+                "data: {}",
+                serde_json::json!({
+                    "type": "response.output_text.delta",
+                    "sequence_number": 1,
+                    "item_id": "item_1",
+                    "output_index": 0,
+                    "content_index": 0,
+                    "delta": "ok after refresh"
+                })
+            ),
+            "event: response.completed".to_string(),
+            format!(
+                "data: {}",
+                serde_json::json!({
+                    "type": "response.completed",
+                    "sequence_number": 2,
+                    "response": openai_response_fixture()
+                })
+            ),
+            "event: done".to_string(),
+            "data: [DONE]".to_string(),
+        ];
+        let mock_200 = fixture
+            .server()
+            .mock("POST", "/backend-api/codex/responses")
+            .match_header("authorization", "Bearer fresh-access-token")
+            .with_status(200)
+            .with_header("content-type", "application/octet-stream")
+            .with_body(success_events.join("\n\n"))
+            .expect(1)
+            .create_async()
+            .await;
+
+        let codex_url = format!("{}/backend-api/codex/responses", fixture.url());
+        let token_url = format!("{}/oauth/token", fixture.url());
+        let provider = make_codex_oauth_provider(
+            &codex_url,
+            &token_url,
+            "old-access-token",
+            Some("test-refresh-token"),
+        );
+
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new() });
+        let provider_impl = OpenAIResponsesProvider::new(provider, infra);
+        let context = ChatContext::default()
+            .add_message(ContextMessage::user("Hi", None))
+            .stream(true);
+
+        let mut stream = provider_impl
+            .chat(&ModelId::from("gpt-5.1-codex-mini"), context)
+            .await?;
+
+        let first = stream.next().await.expect("stream should yield")?;
+        assert_eq!(first.content, Some(Content::part("ok after refresh")));
+
+        mock_401.assert_async().await;
+        mock_token.assert_async().await;
+        mock_200.assert_async().await;
+
+        Ok(())
+    }
+
+    /// When 401 arrives but the credential has no refresh token, we cannot
+    /// recover; the provider must surface the 401 as
+    /// `Error::InvalidStatusCode(401)` like before so the caller sees the
+    /// unauthorised state instead of a confusing "refresh failed" error.
+    #[tokio::test]
+    async fn test_codex_provider_surfaces_401_when_no_refresh_token_available()
+    -> anyhow::Result<()> {
+        let mut fixture = MockServer::new().await;
+        let mock_401 = fixture
+            .server()
+            .mock("POST", "/backend-api/codex/responses")
+            .with_status(401)
+            .with_body("{\"error\":\"unauthorized\"}")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let codex_url = format!("{}/backend-api/codex/responses", fixture.url());
+        let token_url = format!("{}/oauth/token", fixture.url());
+        let provider = make_codex_oauth_provider(
+            &codex_url,
+            &token_url,
+            "no-refresh-access-token",
+            None,
+        );
+
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new() });
+        let provider_impl = OpenAIResponsesProvider::new(provider, infra);
+        let context = ChatContext::default()
+            .add_message(ContextMessage::user("Hi", None))
+            .stream(true);
+
+        let actual = provider_impl
+            .chat(&ModelId::from("gpt-5.1-codex-mini"), context)
+            .await
+            .err()
+            .expect("401 without refresh token should produce an error");
+
+        let is_invalid_status = actual.chain().any(|cause| {
+            cause
+                .downcast_ref::<forge_app::dto::openai::Error>()
+                .is_some_and(|err| {
+                    matches!(
+                        err,
+                        forge_app::dto::openai::Error::InvalidStatusCode(401)
+                    )
+                })
+        });
+        assert!(is_invalid_status, "expected InvalidStatusCode(401) fallback, got: {actual:?}");
+
+        mock_401.assert_async().await;
+
         Ok(())
     }
 }

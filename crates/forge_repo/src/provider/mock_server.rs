@@ -10,6 +10,14 @@ impl MockServer {
         Self { server }
     }
 
+    /// Returns a mutable reference to the underlying mockito `ServerGuard`
+    /// so callers can register one-off mocks (e.g. chained 401 → 200
+    /// responses, header-matched routes) without adding a bespoke helper
+    /// for every variation.
+    pub fn server(&mut self) -> &mut ServerGuard {
+        &mut self.server
+    }
+
     pub async fn mock_models(&mut self, body: serde_json::Value, status: usize) -> Mock {
         self.server
             .mock("GET", "/models")

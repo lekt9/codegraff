@@ -97,8 +97,17 @@ pub(crate) fn extract_oauth_tokens(credential: &AuthCredential) -> anyhow::Resul
     }
 }
 
-/// Refresh OAuth access token using refresh token
-pub(crate) async fn refresh_access_token(
+/// Refresh an OAuth access token using a refresh token.
+///
+/// Used by the auth strategies inside `forge_infra` and by reactive 401
+/// recovery in the OpenAI Responses provider — mirrors upstream
+/// `openai/codex` `request_chatgpt_token_refresh()`.
+///
+/// # Errors
+/// Returns an error if the OAuth client cannot be built (e.g., a malformed
+/// `token_url` in the config) or if the token endpoint rejects the refresh
+/// request (e.g., `refresh_token_invalidated`, `expired`, `reused`).
+pub async fn refresh_access_token(
     config: &OAuthConfig,
     refresh_token: &str,
 ) -> anyhow::Result<OAuthTokenResponse> {

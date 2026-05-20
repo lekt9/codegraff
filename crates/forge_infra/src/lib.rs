@@ -18,6 +18,7 @@ pub mod mcp_debug;
 mod mcp_server;
 mod walker;
 
+pub use auth::refresh_access_token;
 pub use console::StdConsoleWriter;
 pub use env::ForgeEnvironmentInfra;
 pub use executor::ForgeCommandExecutorService;

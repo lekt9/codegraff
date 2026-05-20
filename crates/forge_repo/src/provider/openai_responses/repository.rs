@@ -308,14 +308,19 @@ impl<T: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig>>
             "Connecting Upstream (Responses API)"
         );
 
-        let json_bytes = serde_json::to_vec(&request)
-            .with_context(|| "Failed to serialize OpenAI Responses request")?;
+        let is_codex = self.provider.id == forge_domain::ProviderId::CODEX;
+        let env = self.http.get_environment();
+        let client_metadata = build_codex_client_metadata(is_codex, &env);
+
+        let json_bytes =
+            serialize_request_with_codex_metadata(&request, client_metadata.as_ref())?;
 
         if let Some((session, ws_request, total_items, signature)) = websocket_request {
             match super::websocket::chat(
                 self.responses_url.clone(),
                 headers.clone(),
                 ws_request,
+                client_metadata.clone(),
                 session.clone(),
                 total_items,
                 signature,
@@ -671,6 +676,71 @@ fn read_or_generate_installation_id(
     }
 
     Ok(id)
+}
+
+/// Builds the `client_metadata` body field for Codex Responses requests.
+///
+/// Mirrors upstream `openai/codex` `ModelClientSession::build_ws_client_metadata()`:
+/// the chatgpt.com Codex backend reads installation/window identity from a
+/// top-level `client_metadata` map in addition to the `x-codex-*` HTTP
+/// headers. Returns `None` for non-Codex providers — the field is a Codex
+/// extension and not part of the public OpenAI Responses API.
+fn build_codex_client_metadata(
+    is_codex: bool,
+    env: &forge_app::domain::Environment,
+) -> Option<HashMap<String, String>> {
+    if !is_codex {
+        return None;
+    }
+    let mut metadata = HashMap::new();
+    if let Ok(id) = read_or_generate_installation_id(env) {
+        metadata.insert("x-codex-installation-id".to_string(), id);
+    }
+    metadata.insert(
+        "x-codex-window-id".to_string(),
+        process_window_id().to_string(),
+    );
+    Some(metadata)
+}
+
+/// Serializes a Responses API request to JSON, optionally injecting a
+/// `client_metadata` top-level field for the Codex backend.
+///
+/// `oai::CreateResponse` (from async-openai 0.34) does not model
+/// `client_metadata` because that field is specific to upstream
+/// `openai/codex`'s extension of the Responses API. This helper appends the
+/// field after standard serialization so we don't have to fork the request
+/// struct.
+///
+/// # Errors
+/// Returns an error if `request` cannot be serialized or if the serialized
+/// form is not a JSON object.
+pub(super) fn serialize_request_with_codex_metadata(
+    request: &oai::CreateResponse,
+    client_metadata: Option<&HashMap<String, String>>,
+) -> anyhow::Result<Vec<u8>> {
+    let Some(metadata) = client_metadata else {
+        return serde_json::to_vec(request)
+            .with_context(|| "Failed to serialize OpenAI Responses request");
+    };
+
+    let mut value = serde_json::to_value(request)
+        .with_context(|| "Failed to serialize OpenAI Responses request")?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("OpenAI Responses request must be a JSON object"))?;
+
+    let mut map = serde_json::Map::with_capacity(metadata.len());
+    for (k, v) in metadata {
+        map.insert(k.clone(), serde_json::Value::String(v.clone()));
+    }
+    object.insert(
+        "client_metadata".to_string(),
+        serde_json::Value::Object(map),
+    );
+
+    serde_json::to_vec(&value)
+        .with_context(|| "Failed to serialize OpenAI Responses request with client_metadata")
 }
 
 /// Derives an API base URL suitable for OpenAI Responses API from a configured
@@ -1904,6 +1974,92 @@ mod tests {
 
         let expected = 0o600;
         assert_eq!(mode, expected);
+    }
+
+    /// Mirrors upstream `openai/codex` `client_metadata` body field. Codex
+    /// requests must carry installation + window identity in the body in
+    /// addition to the `x-codex-*` HTTP headers; non-Codex providers must
+    /// NOT send the field (it is a Codex extension).
+    #[test]
+    fn test_build_codex_client_metadata_returns_some_for_codex() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let env = forge_domain::Environment {
+            os: "test".into(),
+            cwd: dir.path().to_path_buf(),
+            home: Some(dir.path().to_path_buf()),
+            shell: "/bin/sh".into(),
+            base_path: dir.path().to_path_buf(),
+        };
+
+        let actual = build_codex_client_metadata(true, &env).expect("metadata for codex");
+
+        assert!(actual.contains_key("x-codex-installation-id"));
+        assert!(actual.contains_key("x-codex-window-id"));
+        let window_id = actual.get("x-codex-window-id").expect("window id");
+        assert!(
+            window_id.ends_with(":0"),
+            "expected `<uuid>:0` window-id format, got {window_id}"
+        );
+    }
+
+    #[test]
+    fn test_build_codex_client_metadata_returns_none_for_non_codex() {
+        let dir = tempfile::tempdir().expect("create tempdir");
+        let env = forge_domain::Environment {
+            os: "test".into(),
+            cwd: dir.path().to_path_buf(),
+            home: Some(dir.path().to_path_buf()),
+            shell: "/bin/sh".into(),
+            base_path: dir.path().to_path_buf(),
+        };
+
+        let actual = build_codex_client_metadata(false, &env);
+
+        assert_eq!(actual, None);
+    }
+
+    #[test]
+    fn test_serialize_request_with_codex_metadata_injects_field_when_provided()
+    -> anyhow::Result<()> {
+        let mut request = oai::CreateResponse::default();
+        request.model = Some("gpt-5".to_string());
+        request.input = oai::InputParam::Text("hi".to_string());
+
+        let mut metadata = HashMap::new();
+        metadata.insert(
+            "x-codex-installation-id".to_string(),
+            "install-test".to_string(),
+        );
+        metadata.insert("x-codex-window-id".to_string(), "win-test:0".to_string());
+
+        let bytes = serialize_request_with_codex_metadata(&request, Some(&metadata))?;
+        let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+
+        let actual = value.get("client_metadata").expect("client_metadata field");
+        assert_eq!(
+            actual.get("x-codex-installation-id"),
+            Some(&serde_json::Value::String("install-test".to_string()))
+        );
+        assert_eq!(
+            actual.get("x-codex-window-id"),
+            Some(&serde_json::Value::String("win-test:0".to_string()))
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_serialize_request_with_codex_metadata_omits_field_when_none() -> anyhow::Result<()> {
+        let mut request = oai::CreateResponse::default();
+        request.model = Some("gpt-5".to_string());
+        request.input = oai::InputParam::Text("hi".to_string());
+
+        let bytes = serialize_request_with_codex_metadata(&request, None)?;
+        let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+
+        assert_eq!(value.get("client_metadata"), None);
+
+        Ok(())
     }
 
     #[tokio::test]

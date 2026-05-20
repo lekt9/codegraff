@@ -384,6 +384,14 @@ impl FromDomain<ChatContext> for oai::CreateResponse {
             builder.prompt_cache_key(prompt_cache_key);
         }
 
+        // `parallel_tool_calls` is sent by upstream `openai/codex` on every
+        // Responses request (value from `prompt.parallel_tool_calls`, with a
+        // default of `true` when not overridden). Without it, the chatgpt.com
+        // backend falls back to its server-side default which can differ across
+        // model variants. We hardcode `true` here for parity; a future change
+        // can plumb a per-agent override through `ChatContext`.
+        builder.parallel_tool_calls(true);
+
         if context.fast_mode == Some(true) {
             builder.service_tier(oai::ServiceTier::Priority);
         }
@@ -1665,6 +1673,32 @@ mod tests {
         let actual = oai::CreateResponse::from_domain(context)?;
 
         assert_eq!(actual.service_tier, Some(oai::ServiceTier::Priority));
+
+        Ok(())
+    }
+
+    /// Mirrors upstream `openai/codex` behavior: every Responses request
+    /// carries `parallel_tool_calls` to avoid relying on undocumented
+    /// server-side defaults that vary across model variants.
+    #[test]
+    fn test_codex_request_sets_parallel_tool_calls_true() -> anyhow::Result<()> {
+        let context = ChatContext::default().add_message(ContextMessage::user("Hello", None));
+
+        let actual = oai::CreateResponse::from_domain(context)?;
+
+        assert_eq!(actual.parallel_tool_calls, Some(true));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_codex_request_parallel_tool_calls_serializes_on_wire() -> anyhow::Result<()> {
+        let context = ChatContext::default().add_message(ContextMessage::user("Hello", None));
+
+        let request = oai::CreateResponse::from_domain(context)?;
+        let actual = serde_json::to_value(&request)?;
+
+        assert_eq!(actual.get("parallel_tool_calls"), Some(&json!(true)));
 
         Ok(())
     }

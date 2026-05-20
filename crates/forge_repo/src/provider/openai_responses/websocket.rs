@@ -186,13 +186,14 @@ pub(super) async fn chat(
     responses_url: Url,
     headers: HeaderMap,
     request: oai::CreateResponse,
+    client_metadata: Option<std::collections::HashMap<String, String>>,
     session: Session,
     full_input_len: usize,
     input_signature: u64,
     ws_disabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> ResultStream<ChatCompletionMessage, anyhow::Error> {
     let websocket_url = websocket_url_from_responses_url(&responses_url)?;
-    let create_event = response_create_event(&request)?;
+    let create_event = response_create_event(&request, client_metadata.as_ref())?;
     let (mut socket, reused) = match session.take_socket(&websocket_url, headers).await {
         Ok(pair) => pair,
         Err(error) => {
@@ -479,8 +480,12 @@ pub(super) fn websocket_url_from_responses_url(responses_url: &Url) -> anyhow::R
 
 /// Builds the `response.create` payload by serializing the request, stripping
 /// transport-only fields that are implied by the WebSocket connection itself,
-/// and tagging the event with `"type": "response.create"`.
-pub(super) fn response_create_event(request: &oai::CreateResponse) -> anyhow::Result<String> {
+/// optionally injecting Codex `client_metadata`, and tagging the event with
+/// `"type": "response.create"`.
+pub(super) fn response_create_event(
+    request: &oai::CreateResponse,
+    client_metadata: Option<&std::collections::HashMap<String, String>>,
+) -> anyhow::Result<String> {
     let mut value = serde_json::to_value(request)
         .with_context(|| "Failed to serialize OpenAI Responses WebSocket request")?;
     let object = value.as_object_mut().ok_or_else(|| {
@@ -490,6 +495,18 @@ pub(super) fn response_create_event(request: &oai::CreateResponse) -> anyhow::Re
     object.remove("stream_options");
     object.remove("background");
     object.remove("stream");
+
+    if let Some(metadata) = client_metadata {
+        let mut map = serde_json::Map::with_capacity(metadata.len());
+        for (k, v) in metadata {
+            map.insert(k.clone(), serde_json::Value::String(v.clone()));
+        }
+        object.insert(
+            "client_metadata".to_string(),
+            serde_json::Value::Object(map),
+        );
+    }
+
     object.insert(
         "type".to_string(),
         serde_json::Value::String("response.create".to_string()),
@@ -710,7 +727,7 @@ mod tests {
         fixture.model = Some("gpt-5.5".to_string());
 
         let actual: serde_json::Value =
-            serde_json::from_str(&response_create_event(&fixture).unwrap()).unwrap();
+            serde_json::from_str(&response_create_event(&fixture, None).unwrap()).unwrap();
 
         let expected = json!({
             "type": "response.create",
@@ -720,6 +737,45 @@ mod tests {
             "prompt_cache_key": "conv",
         });
         assert_eq!(actual, expected);
+    }
+
+    /// Mirrors upstream `openai/codex` `client_metadata` body field on the
+    /// WebSocket transport. When provided, the field carries installation +
+    /// window identity inside the `response.create` envelope.
+    #[test]
+    fn test_response_create_event_injects_client_metadata_when_provided() {
+        let mut fixture = create_response(vec![message(oai::Role::User, "hello")]);
+        fixture.model = Some("gpt-5.5".to_string());
+
+        let mut metadata = std::collections::HashMap::new();
+        metadata.insert(
+            "x-codex-installation-id".to_string(),
+            "install-ws-test".to_string(),
+        );
+        metadata.insert(
+            "x-codex-window-id".to_string(),
+            "win-ws-test:0".to_string(),
+        );
+
+        let actual: serde_json::Value =
+            serde_json::from_str(&response_create_event(&fixture, Some(&metadata)).unwrap())
+                .unwrap();
+
+        assert_eq!(
+            actual.get("type"),
+            Some(&serde_json::Value::String("response.create".to_string()))
+        );
+        let client_metadata = actual
+            .get("client_metadata")
+            .expect("client_metadata field on response.create");
+        assert_eq!(
+            client_metadata.get("x-codex-installation-id"),
+            Some(&serde_json::Value::String("install-ws-test".to_string()))
+        );
+        assert_eq!(
+            client_metadata.get("x-codex-window-id"),
+            Some(&serde_json::Value::String("win-ws-test:0".to_string()))
+        );
     }
 
     #[test]

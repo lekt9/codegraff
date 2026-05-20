@@ -452,6 +452,26 @@ impl<T: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig>>
                 .text()
                 .await
                 .unwrap_or_else(|_| "Unable to read response body".to_string());
+
+            // 429 with a plan-usage envelope is structured: surface as
+            // `Error::UsageLimitReached` so the retry layer skips generic
+            // 429 retries (the limit won't reset before the next backoff).
+            // Mirrors upstream `openai/codex` `UsageErrorResponse` handling.
+            if status == StatusCode::TOO_MANY_REQUESTS
+                && let Some(detail) =
+                    forge_app::dto::openai::parse_usage_error_envelope(&error_body)
+            {
+                return Err(anyhow::Error::from(
+                    forge_app::dto::openai::Error::UsageLimitReached(detail),
+                )
+                .context(error_body)
+                .context(format_http_context(
+                    Some(status),
+                    "POST",
+                    &self.responses_url,
+                )));
+            }
+
             return Err(status_code_error(status, error_body))
                 .with_context(|| format_http_context(Some(status), "POST", &self.responses_url));
         }
@@ -2210,6 +2230,124 @@ mod tests {
             .await
             .expect("stream should yield second message")?;
         assert_eq!(second.finish_reason, Some(FinishReason::Stop));
+
+        Ok(())
+    }
+
+    /// When the chatgpt.com Codex backend returns a 429 with a structured
+    /// `usage_limit_reached` envelope, the provider must surface it as
+    /// `Error::UsageLimitReached` (not the generic `InvalidStatusCode`)
+    /// so the retry layer keeps it OUT of the retryable bucket. Mirrors
+    /// upstream `openai/codex` `UsageErrorResponse` handling.
+    #[tokio::test]
+    async fn test_codex_provider_surfaces_usage_limit_reached_for_structured_429()
+    -> anyhow::Result<()> {
+        use forge_app::dto::openai::{Error as OpenAIError, UsageLimitErrorType};
+
+        let mut fixture = MockServer::new().await;
+
+        let envelope_body = serde_json::json!({
+            "error": {
+                "type": "usage_limit_reached",
+                "plan_type": "pro",
+                "resets_at": "2026-05-21T00:00:00Z"
+            }
+        })
+        .to_string();
+
+        let _mock = fixture
+            .mock_post_error("/backend-api/codex/responses", &envelope_body, 429)
+            .await;
+
+        let codex_url = format!("{}/backend-api/codex/responses", fixture.url());
+        let provider = Provider {
+            id: ProviderId::CODEX,
+            provider_type: forge_domain::ProviderType::Llm,
+            response: Some(ProviderResponse::OpenAI),
+            url: Url::parse(&codex_url).unwrap(),
+            credential: make_credential(ProviderId::CODEX, "test-codex-token"),
+            custom_headers: None,
+            auth_methods: vec![forge_domain::AuthMethod::ApiKey],
+            url_params: vec![],
+            models: None,
+        };
+
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new() });
+        let provider_impl = OpenAIResponsesProvider::new(provider, infra);
+        let context = ChatContext::default()
+            .add_message(ContextMessage::user("Hi", None))
+            .stream(true);
+
+        let actual = provider_impl
+            .chat(&ModelId::from("gpt-5.1-codex-mini"), context)
+            .await
+            .err()
+            .expect("429 envelope should produce an error");
+
+        let detail = actual
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<OpenAIError>())
+            .and_then(|err| match err {
+                OpenAIError::UsageLimitReached(detail) => Some(detail),
+                _ => None,
+            })
+            .expect("error chain should carry UsageLimitReached");
+
+        assert_eq!(detail.error_type, UsageLimitErrorType::UsageLimitReached);
+        assert_eq!(detail.plan_type.as_deref(), Some("pro"));
+        assert_eq!(detail.resets_at.as_deref(), Some("2026-05-21T00:00:00Z"));
+
+        Ok(())
+    }
+
+    /// A 429 with an unstructured body must still fall through to the
+    /// generic `InvalidStatusCode` path so the retry layer sees the 429
+    /// and applies the standard backoff. Regression guard for
+    /// over-eager envelope parsing.
+    #[tokio::test]
+    async fn test_codex_provider_falls_back_to_generic_429_when_envelope_missing()
+    -> anyhow::Result<()> {
+        use forge_app::dto::openai::Error as OpenAIError;
+
+        let mut fixture = MockServer::new().await;
+        let _mock = fixture
+            .mock_post_error("/backend-api/codex/responses", "rate limited", 429)
+            .await;
+
+        let codex_url = format!("{}/backend-api/codex/responses", fixture.url());
+        let provider = Provider {
+            id: ProviderId::CODEX,
+            provider_type: forge_domain::ProviderType::Llm,
+            response: Some(ProviderResponse::OpenAI),
+            url: Url::parse(&codex_url).unwrap(),
+            credential: make_credential(ProviderId::CODEX, "test-codex-token"),
+            custom_headers: None,
+            auth_methods: vec![forge_domain::AuthMethod::ApiKey],
+            url_params: vec![],
+            models: None,
+        };
+
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new() });
+        let provider_impl = OpenAIResponsesProvider::new(provider, infra);
+        let context = ChatContext::default()
+            .add_message(ContextMessage::user("Hi", None))
+            .stream(true);
+
+        let actual = provider_impl
+            .chat(&ModelId::from("gpt-5.1-codex-mini"), context)
+            .await
+            .err()
+            .expect("429 should produce an error");
+
+        let is_invalid_status = actual.chain().any(|cause| {
+            cause
+                .downcast_ref::<OpenAIError>()
+                .is_some_and(|err| matches!(err, OpenAIError::InvalidStatusCode(429)))
+        });
+        assert!(
+            is_invalid_status,
+            "expected InvalidStatusCode(429) fallback, got error chain: {actual:?}"
+        );
 
         Ok(())
     }

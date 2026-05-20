@@ -1632,7 +1632,7 @@ mod tests {
                 OpenAIError::Response(error) => {
                     error.get_code_deep().and_then(|code| code.as_str())
                 }
-                OpenAIError::InvalidStatusCode(_) => None,
+                OpenAIError::InvalidStatusCode(_) | OpenAIError::UsageLimitReached(_) => None,
             });
 
         assert_eq!(actual, expected);

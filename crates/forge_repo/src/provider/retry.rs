@@ -43,6 +43,12 @@ pub(crate) fn get_api_status_code(error: &anyhow::Error) -> Option<u16> {
             .as_ref()
             .and_then(|code| code.as_number()),
         Error::InvalidStatusCode(code) => Some(*code),
+        // Plan-usage 429s are intentionally NOT routed through the
+        // status-code retry path: returning `None` here keeps them out of
+        // the retryable bucket because `into_retry` only marks errors with
+        // a recognised status code as retryable. The user needs to wait
+        // until their quota resets, not have us hammer the endpoint.
+        Error::UsageLimitReached(_) => None,
     })
 }
 
@@ -217,6 +223,37 @@ mod tests {
         // String status code that parses to non-retryable number
         let error = ErrorResponse::default().code(ErrorCode::String("404".to_string()));
         let error = anyhow::Error::from(Error::Response(Box::new(error)));
+        assert!(!is_retryable(into_retry(error, &retry_config)));
+    }
+
+    /// `Error::UsageLimitReached` carries plan-level 429 detail and must not
+    /// be retried — the user's quota won't reset before the next backoff.
+    /// Mirrors upstream `openai/codex` `UsageErrorResponse` behaviour.
+    #[test]
+    fn test_into_retry_skips_retry_for_usage_limit_reached() {
+        use forge_app::dto::openai::{UsageLimitErrorType, UsageLimitReachedDetail};
+
+        let retry_config = fixture_retry_config(vec![429, 500, 502, 503, 504]);
+        let error = anyhow::Error::from(Error::UsageLimitReached(UsageLimitReachedDetail {
+            error_type: UsageLimitErrorType::UsageLimitReached,
+            plan_type: Some("pro".to_string()),
+            resets_at: Some("2026-05-21T00:00:00Z".to_string()),
+        }));
+
+        assert!(!is_retryable(into_retry(error, &retry_config)));
+    }
+
+    #[test]
+    fn test_into_retry_skips_retry_for_usage_not_included() {
+        use forge_app::dto::openai::{UsageLimitErrorType, UsageLimitReachedDetail};
+
+        let retry_config = fixture_retry_config(vec![429, 500, 502, 503, 504]);
+        let error = anyhow::Error::from(Error::UsageLimitReached(UsageLimitReachedDetail {
+            error_type: UsageLimitErrorType::UsageNotIncluded,
+            plan_type: None,
+            resets_at: None,
+        }));
+
         assert!(!is_retryable(into_retry(error, &retry_config)));
     }
 

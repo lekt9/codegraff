@@ -232,6 +232,11 @@ struct ToolCallIndex(u32);
 #[derive(Default)]
 struct CodexStreamState {
     output_index_to_tool_call: HashMap<ToolCallIndex, (ToolCallId, ToolName)>,
+    /// Tracks output indices whose tool call has already been emitted (either
+    /// via streaming deltas, the `function_call_arguments.done` event, or the
+    /// `output_item.done` event). Prevents the latter two from double-emitting
+    /// when both arrive for the same item.
+    finalized_tool_calls: HashSet<ToolCallIndex>,
     /// Tracks output indices that have received at least one arguments delta.
     /// When arguments are streamed via deltas, the `done` event should be
     /// skipped to avoid duplication. When no deltas are received (e.g. the
@@ -313,13 +318,44 @@ impl IntoDomain for BoxStream<StreamItem, anyhow::Error> {
                                     ]))))
                             }
                             oai::ResponseStreamEvent::ResponseReasoningSummaryTextDelta(delta) => {
+                                // Encode `summary_index` in the part id so deltas from
+                                // distinct summary sections don't get coalesced into a
+                                // single part by downstream consumers that key on id.
+                                // Mirrors upstream codex's per-part summary handling.
+                                let part_id =
+                                    format!("{}:summary:{}", delta.item_id, delta.summary_index);
                                 Some(Ok(ChatCompletionMessage::default()
                                     .reasoning(Content::part(delta.delta.clone()))
                                     .add_reasoning_detail(forge_domain::Reasoning::Part(vec![
                                         forge_domain::ReasoningPart {
                                             text: Some(delta.delta),
-                                            id: Some(delta.item_id),
+                                            id: Some(part_id),
                                             type_of: Some("reasoning.summary".to_string()),
+                                            ..Default::default()
+                                        },
+                                    ]))))
+                            }
+                            oai::ResponseStreamEvent::ResponseReasoningSummaryPartAdded(part) => {
+                                // Section-boundary marker. The text inside a summary part
+                                // arrives via subsequent `summary_text.delta` events that
+                                // already carry the same `summary_index`; this event
+                                // exists purely to demarcate where one section ends and
+                                // the next begins. Emit an empty boundary marker so
+                                // consumers that rely on the event stream (e.g. UI
+                                // segmenters) can render the section break without
+                                // waiting for the first delta.
+                                let part_id = format!(
+                                    "{}:summary:{}",
+                                    part.item_id, part.summary_index
+                                );
+                                Some(Ok(ChatCompletionMessage::default()
+                                    .add_reasoning_detail(forge_domain::Reasoning::Part(vec![
+                                        forge_domain::ReasoningPart {
+                                            text: Some(String::new()),
+                                            id: Some(part_id),
+                                            type_of: Some(
+                                                "reasoning.summary_part".to_string(),
+                                            ),
                                             ..Default::default()
                                         },
                                     ]))))
@@ -387,12 +423,14 @@ impl IntoDomain for BoxStream<StreamItem, anyhow::Error> {
                                 )))
                             }
                             oai::ResponseStreamEvent::ResponseFunctionCallArgumentsDone(done) => {
+                                let index: ToolCallIndex = done.output_index.into();
                                 // If deltas were already streamed for this output index,
                                 // the arguments have already been emitted incrementally.
-                                if state
-                                    .received_toolcall_deltas
-                                    .contains(&(done.output_index.into()))
-                                {
+                                if state.received_toolcall_deltas.contains(&index) {
+                                    state.finalized_tool_calls.insert(index);
+                                    None
+                                } else if state.finalized_tool_calls.contains(&index) {
+                                    // Already emitted via output_item.done.
                                     None
                                 } else {
                                     // No deltas were received (e.g. the Spark model sends
@@ -400,7 +438,7 @@ impl IntoDomain for BoxStream<StreamItem, anyhow::Error> {
                                     // Emit the full tool call now.
                                     let (call_id, name) = state
                                         .output_index_to_tool_call
-                                        .get(&(done.output_index.into()))
+                                        .get(&index)
                                         .cloned()
                                         .unwrap_or_else(|| {
                                             (
@@ -416,6 +454,8 @@ impl IntoDomain for BoxStream<StreamItem, anyhow::Error> {
 
                                     let name = (!name.as_str().is_empty()).then_some(name);
 
+                                    state.finalized_tool_calls.insert(index);
+
                                     Some(Ok(ChatCompletionMessage::default().add_tool_call(
                                         ToolCall::Part(ToolCallPart {
                                             call_id: Some(call_id),
@@ -424,6 +464,39 @@ impl IntoDomain for BoxStream<StreamItem, anyhow::Error> {
                                             thought_signature: None,
                                         }),
                                     )))
+                                }
+                            }
+                            oai::ResponseStreamEvent::ResponseOutputItemDone(done) => {
+                                // Canonical "this output item is finalized" event from
+                                // upstream `openai/codex`. For function calls, mirrors the
+                                // function_call_arguments.done arm, but reads arguments
+                                // from the `OutputItem` itself so it works even when the
+                                // model never streamed delta or done events. Reasoning
+                                // items are emitted at `response.completed` via
+                                // `retain_encrypted_reasoning_details`, so we skip them
+                                // here. All other item kinds are no-ops.
+                                let index: ToolCallIndex = done.output_index.into();
+                                match done.item {
+                                    oai::OutputItem::FunctionCall(call) => {
+                                        if state.received_toolcall_deltas.contains(&index)
+                                            || state.finalized_tool_calls.contains(&index)
+                                        {
+                                            None
+                                        } else {
+                                            let tool_call_id =
+                                                ToolCallId::new(call.call_id.clone());
+                                            let tool_name = ToolName::new(call.name.clone());
+                                            state.finalized_tool_calls.insert(index);
+                                            Some(Ok(ChatCompletionMessage::default()
+                                                .add_tool_call(ToolCall::Part(ToolCallPart {
+                                                    call_id: Some(tool_call_id),
+                                                    name: Some(tool_name),
+                                                    arguments_part: call.arguments,
+                                                    thought_signature: None,
+                                                }))))
+                                        }
+                                    }
+                                    _ => None,
                                 }
                             }
                             oai::ResponseStreamEvent::ResponseCompleted(done) => {
@@ -1105,11 +1178,14 @@ mod tests {
         let actual: Message = stream_domain.next().await.unwrap()?;
 
         assert_eq!(actual.reasoning, Some(Content::part("summary...")));
+        // The id encodes `summary_index` so distinct summary sections aren't
+        // coalesced by downstream consumers that key on id. Mirrors upstream
+        // codex's per-part summary handling.
         assert_eq!(
             actual.reasoning_details,
             Some(vec![Reasoning::Part(vec![forge_domain::ReasoningPart {
                 text: Some("summary...".to_string()),
-                id: Some("item_1".to_string()),
+                id: Some("item_1:summary:0".to_string()),
                 type_of: Some("reasoning.summary".to_string()),
                 ..Default::default()
             }])])
@@ -1299,6 +1375,176 @@ mod tests {
         assert_eq!(actual.tool_calls.len(), 1);
         let part = actual.tool_calls.first().unwrap().as_partial().unwrap();
         assert_eq!(part.arguments_part, r#"{"cmd":"echo"}"#);
+
+        Ok(())
+    }
+
+    /// Mirrors upstream codex's `response.output_item.done` handling. When a
+    /// function-call item is finalized via `output_item.done` and we never
+    /// saw any delta or arguments-done events, the full call should be
+    /// emitted from the `OutputItem::FunctionCall` payload.
+    #[tokio::test]
+    async fn test_stream_with_output_item_done_emits_function_call_when_not_already_streamed()
+    -> anyhow::Result<()> {
+        let done = oai::ResponseOutputItemDoneEvent {
+            sequence_number: 1,
+            output_index: 0,
+            item: serde_json::from_value(serde_json::json!({
+                "type": "function_call",
+                "call_id": "call_outitem",
+                "name": "shell",
+                "arguments": r#"{"cmd":"ls"}"#
+            }))
+            .unwrap(),
+        };
+
+        let stream: ResponseStream = Box::pin(tokio_stream::iter([event(
+            oai::ResponseStreamEvent::ResponseOutputItemDone(done),
+        )]));
+
+        let mut stream_domain = stream.into_domain()?;
+        let actual: Message = stream_domain.next().await.unwrap()?;
+
+        assert_eq!(actual.tool_calls.len(), 1);
+        let part = actual.tool_calls.first().unwrap().as_partial().unwrap();
+        assert_eq!(
+            part.call_id.as_ref().map(|id: &ToolCallId| id.as_str()),
+            Some("call_outitem")
+        );
+        assert_eq!(
+            part.name.as_ref().map(|n: &ToolName| n.as_str()),
+            Some("shell")
+        );
+        assert_eq!(part.arguments_part, r#"{"cmd":"ls"}"#);
+
+        Ok(())
+    }
+
+    /// When deltas already streamed the tool call, `output_item.done` should
+    /// not double-emit. Prevents duplicate tool-call events on transports
+    /// (e.g. WS) where both events arrive.
+    #[tokio::test]
+    async fn test_stream_with_output_item_done_skips_when_deltas_already_streamed()
+    -> anyhow::Result<()> {
+        let added = fixture_function_call_added("call_dup", "shell", "");
+        let delta = fixture_function_call_arguments_delta(0, r#"{"cmd":"ls"}"#);
+        let done = oai::ResponseOutputItemDoneEvent {
+            sequence_number: 3,
+            output_index: 0,
+            item: serde_json::from_value(serde_json::json!({
+                "type": "function_call",
+                "call_id": "call_dup",
+                "name": "shell",
+                "arguments": r#"{"cmd":"ls"}"#
+            }))
+            .unwrap(),
+        };
+
+        let stream: ResponseStream = Box::pin(tokio_stream::iter([
+            event(oai::ResponseStreamEvent::ResponseOutputItemAdded(added)),
+            event(oai::ResponseStreamEvent::ResponseFunctionCallArgumentsDelta(delta)),
+            event(oai::ResponseStreamEvent::ResponseOutputItemDone(done)),
+        ]));
+
+        let mut stream_domain = stream.into_domain()?;
+        let mut messages = vec![];
+        while let Some(msg) = stream_domain.next().await {
+            messages.push(msg);
+        }
+
+        // Only the streamed delta produces a message; output_item.done is a no-op
+        // because the call was already fully emitted via deltas.
+        assert_eq!(messages.len(), 1);
+
+        Ok(())
+    }
+
+    /// Mirrors upstream codex's `response.reasoning_summary_part.added`
+    /// handling: emit a section-boundary marker so consumers can render
+    /// breaks between distinct summary parts before the first delta arrives.
+    #[tokio::test]
+    async fn test_stream_with_reasoning_summary_part_added_emits_boundary_marker()
+    -> anyhow::Result<()> {
+        let added = oai::ResponseReasoningSummaryPartAddedEvent {
+            sequence_number: 1,
+            item_id: "item_1".to_string(),
+            output_index: 0,
+            summary_index: 1,
+            part: serde_json::from_value(serde_json::json!({
+                "type": "summary_text",
+                "text": ""
+            }))
+            .unwrap(),
+        };
+
+        let stream: ResponseStream = Box::pin(tokio_stream::iter([event(
+            oai::ResponseStreamEvent::ResponseReasoningSummaryPartAdded(added),
+        )]));
+
+        let mut stream_domain = stream.into_domain()?;
+        let actual: Message = stream_domain.next().await.unwrap()?;
+
+        // Reasoning content is empty (the boundary itself carries no text); the
+        // marker lives in `reasoning_details` keyed by the per-part id.
+        assert_eq!(
+            actual.reasoning_details,
+            Some(vec![Reasoning::Part(vec![forge_domain::ReasoningPart {
+                text: Some(String::new()),
+                id: Some("item_1:summary:1".to_string()),
+                type_of: Some("reasoning.summary_part".to_string()),
+                ..Default::default()
+            }])])
+        );
+
+        Ok(())
+    }
+
+    /// Two distinct summary parts must produce two distinct ReasoningPart ids
+    /// so downstream consumers don't coalesce them. Mirrors upstream codex's
+    /// per-part summary segmentation.
+    #[tokio::test]
+    async fn test_stream_with_two_summary_parts_produces_distinct_ids() -> anyhow::Result<()> {
+        let part_a = oai::ResponseReasoningSummaryTextDeltaEvent {
+            sequence_number: 1,
+            item_id: "item_1".to_string(),
+            output_index: 0,
+            summary_index: 0,
+            delta: "first".to_string(),
+        };
+        let part_b = oai::ResponseReasoningSummaryTextDeltaEvent {
+            sequence_number: 2,
+            item_id: "item_1".to_string(),
+            output_index: 0,
+            summary_index: 1,
+            delta: "second".to_string(),
+        };
+
+        let stream: ResponseStream = Box::pin(tokio_stream::iter([
+            event(oai::ResponseStreamEvent::ResponseReasoningSummaryTextDelta(part_a)),
+            event(oai::ResponseStreamEvent::ResponseReasoningSummaryTextDelta(part_b)),
+        ]));
+
+        let mut stream_domain = stream.into_domain()?;
+        let mut ids = vec![];
+        while let Some(msg) = stream_domain.next().await {
+            let msg = msg?;
+            if let Some(Reasoning::Part(parts)) = msg
+                .reasoning_details
+                .as_ref()
+                .and_then(|details| details.first())
+            {
+                if let Some(detail) = parts.first() {
+                    if let Some(id) = detail.id.as_deref() {
+                        ids.push(id.to_string());
+                    }
+                }
+            }
+        }
+
+        assert_eq!(
+            ids,
+            vec!["item_1:summary:0".to_string(), "item_1:summary:1".to_string()]
+        );
 
         Ok(())
     }

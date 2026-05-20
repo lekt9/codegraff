@@ -1,6 +1,6 @@
 {
   "name": "@codegraff/sdk-darwin-x64",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "os": [
     "darwin"
   ],
@@ -15,5 +15,10 @@
   "license": "MIT",
   "engines": {
     "node": ">= 18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/justrach/codegraff.git",
+    "directory": "sdk/typescript/npm/darwin-x64"
   }
 }

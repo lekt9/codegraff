@@ -1,6 +1,6 @@
 {
   "name": "@codegraff/sdk-linux-arm64-gnu",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "os": [
     "linux"
   ],
@@ -18,5 +18,10 @@
   },
   "libc": [
     "glibc"
-  ]
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/justrach/codegraff.git",
+    "directory": "sdk/typescript/npm/linux-arm64-gnu"
+  }
 }

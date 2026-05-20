@@ -64,7 +64,13 @@ impl<T: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> AgentSe
         context: &ToolCallContext,
         call: ToolCallFull,
     ) -> ToolResult {
-        let registry = ToolRegistry::new(Arc::new(self.clone()));
+        // Thread the services-layer trajectory backend (when present) into
+        // the per-call `ToolRegistry`. Without this, a Task-tool dispatch
+        // through `services.call(...)` would build a fresh registry whose
+        // `AgentExecutor::trajectory_repo == None`, so the child run
+        // silently bypasses recording — exactly the bug behind issue #33.
+        let registry = ToolRegistry::new(Arc::new(self.clone()))
+            .with_trajectory_repo(self.trajectory_repo());
         registry.call(agent, context, call).await
     }
 

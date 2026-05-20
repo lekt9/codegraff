@@ -2,19 +2,39 @@ use std::sync::{Arc, Mutex};
 
 use derive_setters::Setters;
 
-use crate::{ArcSender, ChatResponse, Metrics, TitleFormat, Todo, TodoItem};
+use crate::{ArcSender, ChatResponse, ConversationId, Metrics, TitleFormat, Todo, TodoItem};
 
 /// Provides additional context for tool calls.
 #[derive(Debug, Clone, Setters)]
 pub struct ToolCallContext {
     sender: Option<ArcSender>,
     metrics: Arc<Mutex<Metrics>>,
+    /// The dispatching conversation's id, threaded through so a Task-tool
+    /// dispatch can record the spawned subagent's events under the same
+    /// `conversation_id` as the parent. Without this, every subagent run
+    /// would land in its own freshly-created conversation row and
+    /// `/trace <parent_id>` would only see the dispatch event, not the
+    /// child's tool calls. See issue #33.
+    parent_conversation_id: Option<ConversationId>,
 }
 
 impl ToolCallContext {
     /// Creates a new ToolCallContext with default values
     pub fn new(metrics: Metrics) -> Self {
-        Self { sender: None, metrics: Arc::new(Mutex::new(metrics)) }
+        Self {
+            sender: None,
+            metrics: Arc::new(Mutex::new(metrics)),
+            parent_conversation_id: None,
+        }
+    }
+
+    /// Returns the parent conversation id when this context was built for a
+    /// tool call whose dispatch should share its parent's trajectory scope.
+    /// `None` for top-level invocations. Named `*_ref` to avoid colliding
+    /// with the `Setters`-generated `parent_conversation_id(self, value)`
+    /// builder method (issue #33).
+    pub fn parent_conversation_id_ref(&self) -> Option<&ConversationId> {
+        self.parent_conversation_id.as_ref()
     }
 
     /// Send a message through the sender if available

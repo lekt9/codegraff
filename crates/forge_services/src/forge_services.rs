@@ -201,6 +201,7 @@ impl<
         + ValidationRepository
         + FuzzySearchRepository
         + TextPatchRepository
+        + forge_app::TrajectoryRepo
         + Clone
         + 'static,
 > Services for ForgeServices<F>
@@ -338,6 +339,14 @@ impl<
 
     fn provider_service(&self) -> &Self::ProviderService {
         &self.chat_service
+    }
+
+    /// Expose the infra-layer trajectory backend to `forge_app`. Used by
+    /// the blanket `AgentService::call` impl to thread the recorder into
+    /// the per-call `ToolRegistry` it constructs, so subagent dispatches
+    /// land in `trajectory_events` under their own scope (issue #33).
+    fn trajectory_repo(&self) -> Option<std::sync::Arc<dyn forge_app::TrajectoryRepo>> {
+        Some(self.infra.clone())
     }
 }
 

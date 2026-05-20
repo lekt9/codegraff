@@ -115,24 +115,38 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> AgentEx
         };
 
         // Build a child trajectory recorder so the child agent's internal
-        // tool calls flow into `trajectory_events` under its own
-        // `(conversation_id, agent_id)`, with `parent_agent_id` linking
-        // back to the dispatching agent. Mirrors the recorder construction
-        // in `ForgeAPI::chat`. Recording is best-effort: errors are
-        // swallowed inside the recorder so a telemetry failure never
-        // aborts the run.
+        // tool calls flow into `trajectory_events` under the **parent's**
+        // `conversation_id` (read from the tool-call context, set by the
+        // orchestrator) but the child's own `agent_id`, with
+        // `parent_agent_id` linking back to the dispatching agent. This is
+        // what makes `SELECT DISTINCT agent_id FROM trajectory_events
+        // WHERE conversation_id = ?` return both the parent and every
+        // dispatched child — the acceptance criterion of issue #33.
         //
-        // When `trajectory_repo` is `None` (e.g. unit tests or the bare
-        // `AgentService::call` path), the child run is simply unrecorded.
+        // Falling back to the child's freshly-minted conversation_id when
+        // no parent is in the context (defensive: should not happen in the
+        // real orchestrator path, only in direct AgentExecutor::execute
+        // tests) keeps the recorder consistent rather than panicking.
+        //
+        // Recording is best-effort — every recorder error is swallowed
+        // with a `tracing::warn!`; a telemetry failure never aborts an
+        // agent run. When `trajectory_repo` is `None` (e.g. unit tests or
+        // the bare `AgentService::call` path), the child run is simply
+        // unrecorded.
+        let trace_conv_id: String = ctx
+            .parent_conversation_id_ref()
+            .copied()
+            .unwrap_or(conversation.id)
+            .to_string();
         let child_recorder = match &self.trajectory_repo {
             Some(repo) => {
                 let initial_seq = repo
-                    .next_seq_for(&conversation.id.to_string(), agent_id.as_str())
+                    .next_seq_for(&trace_conv_id, agent_id.as_str())
                     .await
                     .unwrap_or(0);
                 Some(Arc::new(TrajectoryRecorder::new(
                     repo.clone(),
-                    conversation.id.to_string(),
+                    trace_conv_id,
                     agent_id.as_str().to_string(),
                     Some(parent_agent_id.as_str().to_string()),
                     initial_seq,

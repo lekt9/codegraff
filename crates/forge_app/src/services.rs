@@ -590,6 +590,21 @@ pub trait Services: Send + Sync + 'static + Clone + EnvironmentInfra {
     fn provider_auth_service(&self) -> &Self::ProviderAuthService;
     fn workspace_service(&self) -> &Self::WorkspaceService;
     fn skill_fetch_service(&self) -> &Self::SkillFetchService;
+
+    /// Returns a handle to the trajectory backend when this services impl
+    /// carries one. Used by the blanket `AgentService::call` impl
+    /// (`crate::agent`) to thread the repo into the per-call
+    /// `ToolRegistry` it constructs, so subagent dispatches built off
+    /// that registry record their tool calls under their own
+    /// `(conversation_id, agent_id)` instead of silently bypassing the
+    /// recorder. See issue #33.
+    ///
+    /// Defaults to `None`; concrete service impls (notably
+    /// `forge_services::ForgeServices<F>`) override this when their
+    /// infrastructure layer implements `TrajectoryRepo`.
+    fn trajectory_repo(&self) -> Option<std::sync::Arc<dyn crate::TrajectoryRepo>> {
+        None
+    }
 }
 
 #[async_trait::async_trait]

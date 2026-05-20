@@ -331,8 +331,26 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
         let mut total_tool_calls: u32 = 0;
         let mut total_tool_errors: u32 = 0;
         let mut interrupt_reason: Option<String> = None;
-        let tool_context =
-            ToolCallContext::new(self.conversation.metrics.clone()).sender(self.sender.clone());
+        // Pass the trajectory-scope conversation id through to tool calls so
+        // a Task-tool dispatch can record the spawned subagent's events
+        // under the SAME `conversation_id` as this orchestrator's
+        // recorder. For a root orchestrator that's this conversation's id;
+        // for a *child* orchestrator (running inside a Task dispatch) the
+        // recorder is already scoped to the **root's** conversation id,
+        // and we propagate that further so grandchildren also land in the
+        // root's trajectory bucket. Without this, every subagent (and
+        // every recursive Task dispatch from one) would create its own
+        // conversation row and `/trace <root_id>` would only see the
+        // initial dispatch event, not the descendant tree of tool calls.
+        // See issue #33.
+        let trace_scope_conv_id: Option<ConversationId> = self
+            .trajectory_recorder
+            .as_ref()
+            .and_then(|r| ConversationId::parse(r.conversation_id()).ok())
+            .or(Some(self.conversation.id));
+        let tool_context = ToolCallContext::new(self.conversation.metrics.clone())
+            .sender(self.sender.clone())
+            .parent_conversation_id(trace_scope_conv_id);
 
         while !should_yield {
             let limit = self

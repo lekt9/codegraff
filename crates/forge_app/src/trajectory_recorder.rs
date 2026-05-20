@@ -43,6 +43,17 @@ impl TrajectoryRecorder {
             seq: AtomicI32::new(initial_seq),
         }
     }
+    /// Returns the `conversation_id` this recorder is bound to. Used by
+    /// the orchestrator when threading `parent_conversation_id` into the
+    /// per-tool-call context: when a subagent's orchestrator dispatches
+    /// another Task, the grandchild's `AgentExecutor::execute` must
+    /// record events under the *original root's* conversation, not the
+    /// child's freshly-minted one, so `/trace <root_id>` walks the entire
+    /// tree (issue #33).
+    pub fn conversation_id(&self) -> &str {
+        &self.conversation_id
+    }
+
     /// "1" / "true" / "yes" enables it; everything else (including unset)
     /// disables. Callers should skip constructing the recorder when this
     /// returns false.

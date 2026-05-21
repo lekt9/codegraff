@@ -253,6 +253,28 @@ impl<T: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig>>
                     "true".to_string(),
                 ));
             }
+
+            // Beta feature opt-ins. Mirrors codex-rs
+            // `build_websocket_headers()` `x-codex-beta-features` header
+            // and its HTTP companion. Empty by default; users opt in with
+            // `openai_responses_beta_features = ["foo", "bar"]` in
+            // `.forge.toml` and the server toggles them on for the
+            // session. Only emitted when at least one feature is
+            // configured so non-opted-in users don't ship a stray header.
+            if let Some(features) = self
+                .http
+                .get_config()
+                .ok()
+                .and_then(|c| {
+                    if c.openai_responses_beta_features.is_empty() {
+                        None
+                    } else {
+                        Some(c.openai_responses_beta_features.join(","))
+                    }
+                })
+            {
+                headers.push(("x-codex-beta-features".to_string(), features));
+            }
         }
 
         headers
@@ -1126,6 +1148,10 @@ mod tests {
         /// Overrides `ForgeConfig::openai_responses_websocket` returned by
         /// `get_config`. `None` falls back to `ForgeConfig::default()`.
         config_websocket: Arc<std::sync::Mutex<Option<bool>>>,
+        /// Overrides `ForgeConfig::openai_responses_beta_features`
+        /// returned by `get_config`. `None` falls back to
+        /// `ForgeConfig::default()` (empty `Vec`).
+        config_beta_features: Arc<std::sync::Mutex<Option<Vec<String>>>>,
     }
 
     impl MockHttpClient {
@@ -1138,6 +1164,17 @@ mod tests {
                 .config_websocket
                 .lock()
                 .expect("config_websocket lock poisoned") = Some(value);
+        }
+
+        /// Sets the `openai_responses_beta_features` list visible to the
+        /// provider. Used by header-emission tests to verify the
+        /// `x-codex-beta-features` opt-in.
+        #[allow(dead_code)]
+        fn set_config_beta_features(&self, features: Vec<String>) {
+            *self
+                .config_beta_features
+                .lock()
+                .expect("config_beta_features lock poisoned") = Some(features);
         }
     }
 
@@ -1210,6 +1247,14 @@ mod tests {
                 .expect("config_websocket lock poisoned")
             {
                 config.openai_responses_websocket = value;
+            }
+            if let Some(features) = self
+                .config_beta_features
+                .lock()
+                .expect("config_beta_features lock poisoned")
+                .clone()
+            {
+                config.openai_responses_beta_features = features;
             }
             Ok(config)
         }
@@ -1368,7 +1413,7 @@ mod tests {
     #[test]
     fn test_openai_responses_provider_new_with_api_key() {
         let provider = openai_responses("test-key", "https://api.openai.com/v1");
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
 
         assert_eq!(provider_impl.api_base.as_str(), "https://api.openai.com/v1");
@@ -1391,7 +1436,7 @@ mod tests {
             url_params: vec![],
             models: None,
         };
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
 
         assert_eq!(
@@ -1417,7 +1462,7 @@ mod tests {
             url_params: vec![],
             models: None,
         };
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
 
         assert_eq!(
@@ -1466,7 +1511,7 @@ mod tests {
             custom_headers: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
         assert_eq!(provider_impl.api_base.as_str(), "https://api.openai.com/v1");
     }
@@ -1506,7 +1551,7 @@ mod tests {
             custom_headers: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
         assert_eq!(provider_impl.api_base.as_str(), "https://api.openai.com/v1");
     }
@@ -1525,7 +1570,7 @@ mod tests {
             models: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
         assert_eq!(provider_impl.api_base.as_str(), "https://api.openai.com/v1");
     }
@@ -1533,7 +1578,7 @@ mod tests {
     #[test]
     fn test_get_headers_with_api_key() {
         let provider = openai_responses("test-key", "https://api.openai.com/v1");
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
 
         let headers = provider_impl.get_headers();
@@ -1573,7 +1618,7 @@ mod tests {
             models: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
         let headers = provider_impl.get_headers();
 
@@ -1613,7 +1658,7 @@ mod tests {
             models: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
         let headers = provider_impl.get_headers();
 
@@ -1665,7 +1710,7 @@ mod tests {
             models: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
         let headers = provider_impl.get_headers();
 
@@ -1705,7 +1750,7 @@ mod tests {
             models: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
         let headers = provider_impl.get_headers();
 
@@ -1751,7 +1796,7 @@ mod tests {
             models: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
         let actual = provider_impl.get_headers();
 
@@ -1804,7 +1849,7 @@ mod tests {
             custom_headers: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
         let actual = provider_impl.get_headers();
 
@@ -1827,7 +1872,7 @@ mod tests {
             models: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
         let actual = provider_impl.get_headers();
 
@@ -1861,7 +1906,7 @@ mod tests {
             custom_headers: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
         let actual = provider_impl.get_headers();
 
@@ -1883,7 +1928,7 @@ mod tests {
             models: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
         let fixture = "conversation_test_123";
 
@@ -1923,7 +1968,7 @@ mod tests {
     #[test]
     fn test_get_headers_non_codex_with_conversation_id_omits_conversation_headers() {
         let provider = openai_responses("test-key", "https://api.openai.com/v1");
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
 
         let actual = provider_impl.get_headers_for_conversation(Some("conversation_test_123"));
@@ -1949,7 +1994,7 @@ mod tests {
             models: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
 
         let actual = provider_impl.get_headers_for_conversation(None);
@@ -1981,7 +2026,7 @@ mod tests {
             models: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
 
         let actual = provider_impl.get_headers_for_conversation(Some("conv-1"));
@@ -2010,7 +2055,7 @@ mod tests {
             models: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
 
         let actual = provider_impl.get_headers_for_conversation(Some("conv-1"));
@@ -2085,7 +2130,7 @@ mod tests {
             models: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl =
             OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
 
@@ -2135,7 +2180,7 @@ mod tests {
             models: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl =
             OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
 
@@ -2164,7 +2209,7 @@ mod tests {
             models: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl =
             OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
 
@@ -2172,6 +2217,101 @@ mod tests {
             .get_headers_for_conversation(Some("conv-1"))
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("x-responsesapi-include-timing-metrics"))
+            .cloned();
+
+        assert_eq!(actual, None);
+    }
+
+    /// `x-codex-beta-features` is opt-in. Default config (empty
+    /// `openai_responses_beta_features`) must not send it.
+    #[test]
+    fn test_get_headers_codex_omits_beta_features_by_default() {
+        let provider = Provider {
+            id: ProviderId::CODEX,
+            provider_type: forge_domain::ProviderType::Llm,
+            response: Some(ProviderResponse::OpenAI),
+            url: Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap(),
+            credential: make_credential(ProviderId::CODEX, "test-token"),
+            custom_headers: None,
+            auth_methods: vec![],
+            url_params: vec![],
+            models: None,
+        };
+
+        let infra = Arc::new(MockHttpClient {
+            client: reqwest::Client::new(),
+            config_websocket: Arc::new(std::sync::Mutex::new(None)),
+            config_beta_features: Arc::new(std::sync::Mutex::new(None)),
+        });
+        let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
+
+        let actual = provider_impl
+            .get_headers_for_conversation(Some("conv-1"))
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("x-codex-beta-features"))
+            .cloned();
+
+        assert_eq!(actual, None);
+    }
+
+    /// When `openai_responses_beta_features` is set, the header lands as a
+    /// comma-separated list on the wire, mirroring upstream `codex-rs`'s
+    /// `build_websocket_headers()`.
+    #[test]
+    fn test_get_headers_codex_emits_beta_features_when_configured() {
+        let provider = Provider {
+            id: ProviderId::CODEX,
+            provider_type: forge_domain::ProviderType::Llm,
+            response: Some(ProviderResponse::OpenAI),
+            url: Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap(),
+            credential: make_credential(ProviderId::CODEX, "test-token"),
+            custom_headers: None,
+            auth_methods: vec![],
+            url_params: vec![],
+            models: None,
+        };
+
+        let infra = Arc::new(MockHttpClient {
+            client: reqwest::Client::new(),
+            config_websocket: Arc::new(std::sync::Mutex::new(None)),
+            config_beta_features: Arc::new(std::sync::Mutex::new(None)),
+        });
+        infra.set_config_beta_features(vec![
+            "responses_websockets_v2".to_string(),
+            "memory_search".to_string(),
+        ]);
+        let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
+
+        let actual = provider_impl
+            .get_headers_for_conversation(Some("conv-1"))
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("x-codex-beta-features"))
+            .map(|(_, v)| v.clone());
+
+        assert_eq!(
+            actual.as_deref(),
+            Some("responses_websockets_v2,memory_search")
+        );
+    }
+
+    /// Non-Codex providers must NOT receive `x-codex-beta-features` even
+    /// when the config field is populated — it's a Codex-specific
+    /// extension and would be a leak otherwise.
+    #[test]
+    fn test_get_headers_non_codex_omits_beta_features() {
+        let provider = openai_responses("test-key", "https://api.openai.com/v1");
+        let infra = Arc::new(MockHttpClient {
+            client: reqwest::Client::new(),
+            config_websocket: Arc::new(std::sync::Mutex::new(None)),
+            config_beta_features: Arc::new(std::sync::Mutex::new(None)),
+        });
+        infra.set_config_beta_features(vec!["should_not_leak".to_string()]);
+        let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
+
+        let actual = provider_impl
+            .get_headers_for_conversation(Some("conv-1"))
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("x-codex-beta-features"))
             .cloned();
 
         assert_eq!(actual, None);
@@ -2352,7 +2492,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_openai_responses_repository_models_returns_empty() -> anyhow::Result<()> {
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let repo = OpenAIResponsesResponseRepository::new(infra);
 
         let provider = openai_responses("test-key", "https://api.openai.com/v1");
@@ -2401,7 +2541,7 @@ mod tests {
             &format!("{}/v1/chat/completions", fixture.url()),
         );
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl: OpenAIResponsesProvider<_> =
             OpenAIResponsesProvider::new(provider, infra);
         let context = ChatContext::default()
@@ -2479,7 +2619,7 @@ mod tests {
             models: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::new(provider, infra);
         let context = ChatContext::default()
             .add_message(ContextMessage::user("Hi", None))
@@ -2540,7 +2680,7 @@ mod tests {
             models: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::new(provider, infra);
         let context = ChatContext::default()
             .add_message(ContextMessage::user("Hi", None))
@@ -2595,7 +2735,7 @@ mod tests {
             models: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::new(provider, infra);
         let context = ChatContext::default()
             .add_message(ContextMessage::user("Hi", None))
@@ -2678,7 +2818,7 @@ mod tests {
             models: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::new(provider, infra);
         let context = ChatContext::default()
             .add_message(ContextMessage::user("Hi", None))
@@ -2726,7 +2866,7 @@ mod tests {
             models: None,
         };
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::new(provider, infra);
         let context = ChatContext::default()
             .add_message(ContextMessage::user("Hi", None))
@@ -2755,7 +2895,7 @@ mod tests {
             "test-api-key",
             &format!("{}/v1/chat/completions", fixture.url()),
         );
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::new(provider, infra);
         let context = ChatContext::default()
             .add_message(ContextMessage::user("Hi", None))
@@ -2794,7 +2934,7 @@ mod tests {
             "test-api-key",
             &format!("{}/v1/chat/completions", fixture.url()),
         );
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::new(provider, infra);
         let context = ChatContext::default()
             .add_message(ContextMessage::user("Hi", None))
@@ -2955,7 +3095,7 @@ mod tests {
             Some("test-refresh-token"),
         );
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::new(provider, infra);
         let context = ChatContext::default()
             .add_message(ContextMessage::user("Hi", None))
@@ -3001,7 +3141,7 @@ mod tests {
             None,
         );
 
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         let provider_impl = OpenAIResponsesProvider::new(provider, infra);
         let context = ChatContext::default()
             .add_message(ContextMessage::user("Hi", None))
@@ -3070,7 +3210,7 @@ mod tests {
     #[test]
     fn test_should_use_websocket_respects_model_prefer_true_over_config_off() {
         let provider = fixture_codex_provider_with_model_pref("gpt-5.4", Some(true));
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         infra.set_config_websocket(false);
         let provider_impl = OpenAIResponsesProvider::new(provider, infra);
 
@@ -3088,7 +3228,7 @@ mod tests {
     fn test_should_use_websocket_respects_model_prefer_false_over_config_on() {
         let provider =
             fixture_codex_provider_with_model_pref("codex-auto-review", Some(false));
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         infra.set_config_websocket(true);
         let provider_impl = OpenAIResponsesProvider::new(provider, infra);
 
@@ -3105,7 +3245,7 @@ mod tests {
     #[test]
     fn test_should_use_websocket_falls_back_to_config_when_model_pref_unset() {
         let provider = fixture_codex_provider_with_model_pref("gpt-5.5", None);
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         infra.set_config_websocket(true);
         let provider_impl = OpenAIResponsesProvider::new(provider, infra);
 
@@ -3122,7 +3262,7 @@ mod tests {
     fn test_should_use_websocket_falls_back_to_config_when_model_not_in_catalog() {
         let provider =
             fixture_codex_provider_with_model_pref("gpt-5.5", Some(false));
-        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)) });
+        let infra = Arc::new(MockHttpClient { client: reqwest::Client::new(), config_websocket: Arc::new(std::sync::Mutex::new(None)), config_beta_features: Arc::new(std::sync::Mutex::new(None)) });
         infra.set_config_websocket(true);
         let provider_impl = OpenAIResponsesProvider::new(provider, infra);
 

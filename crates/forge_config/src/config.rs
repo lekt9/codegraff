@@ -337,6 +337,19 @@ pub struct ForgeConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openai_responses_timing_metrics: Option<bool>,
 
+    /// Comma-separated list of beta feature keys to advertise on Codex
+    /// Responses-API requests via the `x-codex-beta-features` header.
+    /// Mirrors upstream `openai/codex`'s
+    /// `ModelClientSession::build_websocket_headers()` and HTTP companion
+    /// header — empty by default so non-Codex providers and users who
+    /// haven't opted into any beta channel don't accidentally surface
+    /// the header on the wire.
+    ///
+    /// Example: `["responses_websockets_v2", "memory_search"]` becomes
+    /// `x-codex-beta-features: responses_websockets_v2,memory_search`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub openai_responses_beta_features: Vec<String>,
+
     /// When false, the asynchronous conversation-title generator is disabled.
     /// Title generation runs in parallel with the main agent turn and is
     /// useful for browsing conversations later in interactive mode, but it

@@ -395,6 +395,13 @@
         "null"
       ]
     },
+    "openai_responses_beta_features": {
+      "description": "Comma-separated list of beta feature keys to advertise on Codex\nResponses-API requests via the `x-codex-beta-features` header.\nMirrors upstream `openai/codex`'s\n`ModelClientSession::build_websocket_headers()` and HTTP companion\nheader — empty by default so non-Codex providers and users who\nhaven't opted into any beta channel don't accidentally surface\nthe header on the wire.\n\nExample: `[\"responses_websockets_v2\", \"memory_search\"]` becomes\n`x-codex-beta-features: responses_websockets_v2,memory_search`.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "generate_titles": {
       "description": "When false, the asynchronous conversation-title generator is disabled.\nTitle generation runs in parallel with the main agent turn and is\nuseful for browsing conversations later in interactive mode, but it\nadds an extra LLM round trip per conversation. Disable it for\nscripted / `--prompt` workflows where conversation titles aren't\nneeded. Defaults to `true` to preserve historical behavior.",
       "type": "boolean",

@@ -405,6 +405,16 @@ impl<T: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig>>
                                     ))))
                                 }
                                 Ok(super::response::ResponsesStreamEvent::Unknown(_)) => None,
+                                // Wrapped error envelope on the HTTP/SSE path: the chatgpt.com
+                                // server normally surfaces 4xx/5xx as actual HTTP statuses, but
+                                // if it ever emits the same `type: "error"` frame the WS
+                                // transport uses, route it through the shared mapper so the
+                                // typed errors stay consistent across transports.
+                                Ok(super::response::ResponsesStreamEvent::Error(error_event)) => {
+                                    Some(Err(super::response::map_wrapped_websocket_error(
+                                        error_event,
+                                    )))
+                                }
                                 Ok(super::response::ResponsesStreamEvent::Response(inner)) => {
                                     Some(Ok(super::response::StreamItem::Event(inner)))
                                 }
@@ -541,6 +551,13 @@ impl<T: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig>>
                                 ))))
                             }
                             Ok(super::response::ResponsesStreamEvent::Unknown(_)) => None,
+                            // Same wrapped-error mapping as the SSE-mode arm above; see comment
+                            // there for the cross-transport rationale.
+                            Ok(super::response::ResponsesStreamEvent::Error(error_event)) => {
+                                Some(Err(super::response::map_wrapped_websocket_error(
+                                    error_event,
+                                )))
+                            }
                             Ok(super::response::ResponsesStreamEvent::Response(inner)) => {
                                 Some(Ok(super::response::StreamItem::Event(inner)))
                             }

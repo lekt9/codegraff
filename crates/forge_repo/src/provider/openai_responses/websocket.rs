@@ -416,6 +416,13 @@ fn parse_text_message(
             ));
             (item, false, false, None)
         }
+        super::response::ResponsesStreamEvent::Error(error_event) => {
+            // Wrapped HTTP error sent over the WebSocket transport.
+            // Translate to the same typed errors the HTTP path would have
+            // produced so the orchestrator's retry / refresh / fallback
+            // logic doesn't depend on which transport surfaced the error.
+            return Err(super::response::map_wrapped_websocket_error(error_event));
+        }
         super::response::ResponsesStreamEvent::Response(event) => {
             let response_id = response_id_from_event(&event);
             let success = matches!(

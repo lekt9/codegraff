@@ -43,6 +43,22 @@ pub(super) enum ResponsesStreamEvent {
         cost: f64,
     },
 
+    /// Wrapped HTTP error envelope sent by the chatgpt.com Codex backend
+    /// over the WebSocket transport. Mirrors upstream `openai/codex`'s
+    /// `WrappedWebsocketErrorEvent`.
+    ///
+    /// When the WebSocket upgrade has already succeeded but the server
+    /// needs to surface what would otherwise be an HTTP-level 4xx/5xx
+    /// (e.g. 429 plan-usage, 401 token expiry, `websocket_connection_limit_reached`),
+    /// it sends a text frame tagged `"type": "error"` instead of closing
+    /// the socket. We translate these back into the same typed errors the
+    /// HTTP path produces (`Error::UsageLimitReached`,
+    /// `Error::InvalidStatusCode`, `forge_domain::Error::Retryable`) so
+    /// the orchestrator's retry / refresh / fallback logic doesn't depend
+    /// on which transport produced the error.
+    #[serde(rename = "error")]
+    Error(WrappedWebsocketErrorEvent),
+
     /// Any standard OpenAI Responses API streaming event.
     #[serde(untagged)]
     Response(Box<oai::ResponseStreamEvent>),
@@ -51,6 +67,154 @@ pub(super) enum ResponsesStreamEvent {
     /// stream level.
     #[serde(untagged)]
     Unknown(#[allow(dead_code)] serde_json::Value),
+}
+
+/// Wrapped HTTP error envelope sent over the Codex Responses WebSocket
+/// transport. Mirrors `WrappedWebsocketErrorEvent` in upstream
+/// `openai/codex` (see `codex-rs/core/src/client.rs`'s WebSocket dispatch).
+///
+/// Example payload from the chatgpt.com Codex backend:
+///
+/// ```json
+/// {
+///   "type": "error",
+///   "status": 429,
+///   "error": {
+///     "code": "usage_limit_reached",
+///     "message": "Plan usage cap reached",
+///     "plan_type": "pro",
+///     "resets_at": "2026-05-21T18:00:00Z"
+///   },
+///   "headers": {
+///     "x-codex-primary-used-percent": "100.0",
+///     "x-codex-primary-window-minutes": 15
+///   }
+/// }
+/// ```
+#[derive(Debug, Deserialize)]
+pub(super) struct WrappedWebsocketErrorEvent {
+    /// HTTP-equivalent status code, when the wrapped error corresponds to
+    /// a status the HTTP transport would have surfaced.
+    #[serde(default)]
+    pub status: Option<u16>,
+
+    /// Inner error body. Always present in a well-formed envelope.
+    pub error: WrappedWebsocketError,
+
+    /// Optional pass-through HTTP headers (e.g. rate-limit hints). Kept as
+    /// `Value` because the per-header types vary.
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub headers: Option<serde_json::Value>,
+}
+
+/// Inner body of a [`WrappedWebsocketErrorEvent`].
+///
+/// Models the shape that codex sends. `code` + `message` are universal;
+/// `plan_type` + `resets_at` are populated when the wrapped status is 429
+/// with a usage-limit envelope. Anything else stays in `extra` so it can
+/// still appear in `Display` / log output without us having to model
+/// every per-error field.
+#[derive(Debug, Deserialize)]
+pub(super) struct WrappedWebsocketError {
+    /// Stable error code (`usage_limit_reached`,
+    /// `websocket_connection_limit_reached`, …).
+    #[serde(default)]
+    pub code: Option<String>,
+
+    /// Human-readable error message.
+    #[serde(default)]
+    pub message: Option<String>,
+
+    /// Plan-usage envelope: the user's plan tier, when applicable.
+    #[serde(default)]
+    pub plan_type: Option<String>,
+
+    /// Plan-usage envelope: when the user's quota resets, when applicable.
+    #[serde(default)]
+    pub resets_at: Option<String>,
+
+    /// Any other fields the server emits. Preserved so we can echo the
+    /// full payload in error messages without losing detail.
+    #[serde(flatten)]
+    #[allow(dead_code)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Maps a wrapped WebSocket error envelope onto the same typed errors the
+/// HTTP path produces.
+///
+/// Mirrors upstream `openai/codex`'s `map_wrapped_websocket_error_event`
+/// dispatch in `codex-rs/core/src/client.rs`. The mapping rules are:
+///
+/// * `code: "websocket_connection_limit_reached"` → [`forge_domain::Error::Retryable`]
+///   so the orchestrator opens a fresh socket on the next attempt.
+/// * `status: 429` with a `usage_limit_reached` / `usage_not_included`
+///   inner code → [`forge_app::dto::openai::Error::UsageLimitReached`]
+///   carrying the full `UsageLimitReachedDetail` (plan_type, resets_at).
+/// * Any other `status` value → [`forge_app::dto::openai::Error::InvalidStatusCode`],
+///   which is the same shape the HTTP path uses for 4xx/5xx (the retry
+///   layer applies its existing per-status policies, including 401
+///   token-refresh triggers).
+/// * No status, no recognised code → a plain `anyhow::Error` echoing the
+///   envelope's `code` + `message` so the failure is at least visible.
+///
+/// This lives in `response.rs` rather than `websocket.rs` because both
+/// transports use the same `ResponsesStreamEvent` enum; if the chatgpt.com
+/// server ever starts emitting wrapped error frames over HTTP/SSE the same
+/// translation applies unchanged.
+pub(super) fn map_wrapped_websocket_error(event: WrappedWebsocketErrorEvent) -> anyhow::Error {
+    use forge_app::dto::openai::{Error as OpenAIError, UsageLimitReachedDetail};
+
+    let code = event.error.code.as_deref();
+    let message = event.error.message.as_deref().unwrap_or("(no message)");
+
+    // 1. Connection-limit: server says reopen the socket.
+    if matches!(code, Some("websocket_connection_limit_reached")) {
+        return forge_domain::Error::Retryable(anyhow::anyhow!(
+            "OpenAI Responses WebSocket connection limit reached: {message}"
+        ))
+        .into();
+    }
+
+    // 2. 429 with a plan-usage envelope: plan-level error, surface it
+    //    structurally so the retry layer skips generic 429 retries.
+    if event.status == Some(429)
+        && let Some(error_type) = code.and_then(parse_usage_limit_code)
+    {
+        let detail = UsageLimitReachedDetail {
+            error_type,
+            plan_type: event.error.plan_type.clone(),
+            resets_at: event.error.resets_at.clone(),
+        };
+        return OpenAIError::UsageLimitReached(detail).into();
+    }
+
+    // 3. Any other status: propagate as `InvalidStatusCode` so the retry
+    //    layer's existing 4xx/5xx policies apply identically to the HTTP
+    //    path.
+    if let Some(status) = event.status {
+        return OpenAIError::InvalidStatusCode(status).into();
+    }
+
+    // 4. No recognisable shape: surface code + message so the user at
+    //    least sees what the server said.
+    anyhow::anyhow!(
+        "Wrapped OpenAI Responses WebSocket error: code={} message={message}",
+        code.unwrap_or("(none)"),
+    )
+}
+
+/// Maps a Codex inner-error `code` string onto a [`forge_app::dto::openai::UsageLimitErrorType`]
+/// for the structured plan-usage envelope, returning `None` for codes that
+/// aren't usage-limit related.
+fn parse_usage_limit_code(code: &str) -> Option<forge_app::dto::openai::UsageLimitErrorType> {
+    use forge_app::dto::openai::UsageLimitErrorType;
+    match code {
+        "usage_limit_reached" => Some(UsageLimitErrorType::UsageLimitReached),
+        "usage_not_included" => Some(UsageLimitErrorType::UsageNotIncluded),
+        _ => None,
+    }
 }
 
 /// Deserializes a value that may be either a JSON number or a numeric string
@@ -1958,6 +2122,224 @@ mod tests {
             }
             other => panic!("Expected Ping, got {:?}", other),
         }
+    }
+
+    // ============== WrappedWebsocketErrorEvent (codex parity) ==============
+
+    /// Sanity: a normal `response.*` event must deserialize as the
+    /// `Response` variant, NOT as the `Error` variant — even though both
+    /// are tagged via `type`. Guards against future ordering changes in
+    /// the enum that could otherwise cause silent mis-routing.
+    #[test]
+    fn test_response_created_does_not_match_error_variant() {
+        let fixture = serde_json::json!({
+            "type": "response.created",
+            "sequence_number": 0,
+            "response": {
+                "id": "resp_x",
+                "object": "response",
+                "created_at": 0,
+                "status": "in_progress",
+                "model": "gpt-5",
+                "output": [],
+                "parallel_tool_calls": true,
+                "tool_choice": "auto",
+                "tools": [],
+                "metadata": {}
+            }
+        });
+        let actual: ResponsesStreamEvent = serde_json::from_str(&fixture.to_string()).unwrap();
+        assert!(matches!(actual, ResponsesStreamEvent::Response(_)));
+    }
+
+    /// 429 plan-usage envelope from the chatgpt.com Codex backend over the
+    /// WebSocket transport. Mirrors the upstream `WrappedWebsocketErrorEvent`
+    /// shape.
+    fn fixture_usage_limit_envelope() -> serde_json::Value {
+        serde_json::json!({
+            "type": "error",
+            "status": 429,
+            "error": {
+                "code": "usage_limit_reached",
+                "message": "Plan usage cap reached",
+                "plan_type": "pro",
+                "resets_at": "2026-05-21T18:00:00Z"
+            },
+            "headers": {
+                "x-codex-primary-used-percent": "100.0",
+                "x-codex-primary-window-minutes": 15
+            }
+        })
+    }
+
+    #[test]
+    fn test_wrapped_error_event_deserializes_429_usage_limit_reached() {
+        let fixture = fixture_usage_limit_envelope();
+        let actual: ResponsesStreamEvent =
+            serde_json::from_str(&fixture.to_string()).unwrap();
+
+        match actual {
+            ResponsesStreamEvent::Error(event) => {
+                assert_eq!(event.status, Some(429));
+                assert_eq!(event.error.code.as_deref(), Some("usage_limit_reached"));
+                assert_eq!(event.error.plan_type.as_deref(), Some("pro"));
+                assert_eq!(
+                    event.error.resets_at.as_deref(),
+                    Some("2026-05-21T18:00:00Z")
+                );
+            }
+            other => panic!("Expected Error, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_map_wrapped_error_429_usage_limit_reached_emits_usage_limit_reached() {
+        use forge_app::dto::openai::{Error as OpenAIError, UsageLimitErrorType};
+        let fixture = fixture_usage_limit_envelope();
+        let event: ResponsesStreamEvent = serde_json::from_str(&fixture.to_string()).unwrap();
+        let ResponsesStreamEvent::Error(error_event) = event else {
+            panic!("expected Error variant");
+        };
+
+        let actual = map_wrapped_websocket_error(error_event);
+        let detail = actual
+            .chain()
+            .find_map(|err| match err.downcast_ref::<OpenAIError>() {
+                Some(OpenAIError::UsageLimitReached(d)) => Some(d.clone()),
+                _ => None,
+            })
+            .expect("expected UsageLimitReached typed error");
+
+        assert_eq!(detail.error_type, UsageLimitErrorType::UsageLimitReached);
+        assert_eq!(detail.plan_type.as_deref(), Some("pro"));
+        assert_eq!(detail.resets_at.as_deref(), Some("2026-05-21T18:00:00Z"));
+    }
+
+    #[test]
+    fn test_map_wrapped_error_429_usage_not_included_emits_usage_not_included() {
+        use forge_app::dto::openai::{Error as OpenAIError, UsageLimitErrorType};
+        let fixture = serde_json::json!({
+            "type": "error",
+            "status": 429,
+            "error": {
+                "code": "usage_not_included",
+                "message": "This model is not available on your plan"
+            }
+        });
+        let event: ResponsesStreamEvent = serde_json::from_str(&fixture.to_string()).unwrap();
+        let ResponsesStreamEvent::Error(error_event) = event else {
+            panic!("expected Error variant");
+        };
+
+        let actual = map_wrapped_websocket_error(error_event);
+        let detail = actual
+            .chain()
+            .find_map(|err| match err.downcast_ref::<OpenAIError>() {
+                Some(OpenAIError::UsageLimitReached(d)) => Some(d.clone()),
+                _ => None,
+            })
+            .expect("expected UsageLimitReached typed error");
+
+        assert_eq!(detail.error_type, UsageLimitErrorType::UsageNotIncluded);
+    }
+
+    #[test]
+    fn test_map_wrapped_error_websocket_connection_limit_emits_retryable() {
+        let fixture = serde_json::json!({
+            "type": "error",
+            "error": {
+                "code": "websocket_connection_limit_reached",
+                "message": "Too many active WebSocket connections; reopen later"
+            }
+        });
+        let event: ResponsesStreamEvent = serde_json::from_str(&fixture.to_string()).unwrap();
+        let ResponsesStreamEvent::Error(error_event) = event else {
+            panic!("expected Error variant");
+        };
+
+        let actual = map_wrapped_websocket_error(error_event);
+        let is_retryable = actual.chain().any(|err| {
+            matches!(
+                err.downcast_ref::<forge_domain::Error>(),
+                Some(forge_domain::Error::Retryable(_))
+            )
+        });
+        assert!(
+            is_retryable,
+            "expected Retryable typed error for websocket_connection_limit_reached, got: {actual:?}"
+        );
+    }
+
+    /// 401 token-expired over the WebSocket transport. Should surface as
+    /// `InvalidStatusCode(401)` so the existing retry/refresh layer treats
+    /// it identically to an HTTP 401 (the path wired up by #98).
+    #[test]
+    fn test_map_wrapped_error_401_emits_invalid_status_401() {
+        use forge_app::dto::openai::Error as OpenAIError;
+        let fixture = serde_json::json!({
+            "type": "error",
+            "status": 401,
+            "error": {
+                "code": "unauthorized",
+                "message": "Token expired"
+            }
+        });
+        let event: ResponsesStreamEvent = serde_json::from_str(&fixture.to_string()).unwrap();
+        let ResponsesStreamEvent::Error(error_event) = event else {
+            panic!("expected Error variant");
+        };
+
+        let actual = map_wrapped_websocket_error(error_event);
+        let is_401 = actual
+            .chain()
+            .any(|err| matches!(err.downcast_ref::<OpenAIError>(), Some(OpenAIError::InvalidStatusCode(401))));
+        assert!(is_401, "expected InvalidStatusCode(401), got: {actual:?}");
+    }
+
+    /// Generic 5xx falls through the same path as 401 — `InvalidStatusCode`.
+    #[test]
+    fn test_map_wrapped_error_500_emits_invalid_status_500() {
+        use forge_app::dto::openai::Error as OpenAIError;
+        let fixture = serde_json::json!({
+            "type": "error",
+            "status": 500,
+            "error": {
+                "code": "internal_error",
+                "message": "Upstream is having a bad day"
+            }
+        });
+        let event: ResponsesStreamEvent = serde_json::from_str(&fixture.to_string()).unwrap();
+        let ResponsesStreamEvent::Error(error_event) = event else {
+            panic!("expected Error variant");
+        };
+
+        let actual = map_wrapped_websocket_error(error_event);
+        let is_500 = actual
+            .chain()
+            .any(|err| matches!(err.downcast_ref::<OpenAIError>(), Some(OpenAIError::InvalidStatusCode(500))));
+        assert!(is_500, "expected InvalidStatusCode(500), got: {actual:?}");
+    }
+
+    /// Envelope with neither a known code nor a status: surface the code +
+    /// message verbatim so the failure stays visible.
+    #[test]
+    fn test_map_wrapped_error_unrecognised_envelope_falls_back_to_anyhow() {
+        let fixture = serde_json::json!({
+            "type": "error",
+            "error": {
+                "code": "wat",
+                "message": "ye dunno"
+            }
+        });
+        let event: ResponsesStreamEvent = serde_json::from_str(&fixture.to_string()).unwrap();
+        let ResponsesStreamEvent::Error(error_event) = event else {
+            panic!("expected Error variant");
+        };
+
+        let actual = map_wrapped_websocket_error(error_event);
+        let rendered = format!("{actual}");
+        assert!(rendered.contains("wat"), "rendered: {rendered}");
+        assert!(rendered.contains("ye dunno"), "rendered: {rendered}");
     }
 
     /// Simulates the Spark model's streaming pattern: function call arguments

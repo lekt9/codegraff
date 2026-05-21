@@ -243,6 +243,43 @@ impl Session {
         *state = SessionState::default();
     }
 
+    /// Captures `x-codex-turn-state` from an HTTP/SSE response onto the
+    /// per-conversation session, mirroring the WS-upgrade capture in
+    /// [`Self::take_socket`]. Cross-transport completion: if the chatgpt.com
+    /// backend returns a routing token on the HTTP fallback path, a future
+    /// turn that re-engages the WS transport (e.g. after the sticky
+    /// `ws_disabled` flag is cleared) replays the captured value so the
+    /// conversation stays pinned to the same backend shard.
+    ///
+    /// Set-once per session — additional calls with the same value are
+    /// idempotent. Logs at `debug` and silently drops empty / invalid
+    /// values; the HTTP path is the fallback transport, so a missing or
+    /// malformed header is never a hard error.
+    pub(super) async fn record_turn_state_from_http_response(
+        &self,
+        response_headers: &reqwest::header::HeaderMap,
+    ) {
+        let Some(turn_state) = response_headers
+            .get("x-codex-turn-state")
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+        else {
+            return;
+        };
+        let mut state = self.state.lock().await;
+        if state.turn_state.as_deref() == Some(turn_state.as_str()) {
+            // Already captured — set-once semantic on the server side
+            // means a re-emit is the same value; skip the noisy log.
+            return;
+        }
+        debug!(
+            transport = "http",
+            "captured x-codex-turn-state from Codex HTTP response"
+        );
+        state.turn_state = Some(turn_state);
+    }
+
     /// Connection-only prewarm: open a fresh Responses WebSocket
     /// connection and stash it on the session pool so the first real
     /// turn doesn't pay the TLS handshake + WS upgrade latency.
@@ -1429,6 +1466,62 @@ mod tests {
 
         let captured = session.state.lock().await.turn_state.clone();
         assert_eq!(captured, None);
+    }
+
+    /// HTTP fallback path: the chatgpt.com Codex backend may return
+    /// `x-codex-turn-state` on the SSE-over-HTTP response too. The
+    /// per-conversation session must stash it so a future turn that
+    /// re-engages the WS transport replays the value on the upgrade
+    /// request — matching the cross-transport completion semantics in
+    /// upstream `openai/codex`.
+    #[tokio::test]
+    async fn test_record_turn_state_from_http_response_captures_value() {
+        let mut response_headers = reqwest::header::HeaderMap::new();
+        response_headers.insert("x-codex-turn-state", "http-shard-xyz".parse().unwrap());
+
+        let session = Session::default();
+        session
+            .record_turn_state_from_http_response(&response_headers)
+            .await;
+
+        let captured = session.state.lock().await.turn_state.clone();
+        assert_eq!(captured.as_deref(), Some("http-shard-xyz"));
+    }
+
+    /// Empty header values must be treated as absence (the chatgpt.com
+    /// backend should never emit one, but defensive parsing keeps the
+    /// session untouched if it does).
+    #[tokio::test]
+    async fn test_record_turn_state_from_http_response_ignores_empty_value() {
+        let mut response_headers = reqwest::header::HeaderMap::new();
+        response_headers.insert("x-codex-turn-state", "".parse().unwrap());
+
+        let session = Session::default();
+        session
+            .record_turn_state_from_http_response(&response_headers)
+            .await;
+
+        let captured = session.state.lock().await.turn_state.clone();
+        assert_eq!(captured, None);
+    }
+
+    /// HTTP responses without `x-codex-turn-state` (e.g. the WS-disabled
+    /// fallback hitting an older backend, or any non-Codex Responses
+    /// provider that piggy-backs on this codepath) must leave the
+    /// previously-captured value intact rather than clobbering it back
+    /// to `None`.
+    #[tokio::test]
+    async fn test_record_turn_state_from_http_response_preserves_existing_when_absent() {
+        let session = Session::default();
+        session.state.lock().await.turn_state = Some("ws-captured".to_string());
+
+        let response_headers = reqwest::header::HeaderMap::new();
+        session
+            .record_turn_state_from_http_response(&response_headers)
+            .await;
+
+        let captured = session.state.lock().await.turn_state.clone();
+        assert_eq!(captured.as_deref(), Some("ws-captured"));
     }
 
     #[test]

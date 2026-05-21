@@ -420,7 +420,9 @@ impl<T: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig>>
         // and parsing SSE from the raw byte stream using
         // eventsource-stream, exactly like the AI SDK does.
         if self.provider.id == forge_domain::ProviderId::CODEX {
-            return self.chat_codex_stream(headers, json_bytes).await;
+            return self
+                .chat_codex_stream(headers, json_bytes, conversation_id.as_deref())
+                .await;
         }
 
         let source = self
@@ -507,10 +509,19 @@ impl<T: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig>>
     /// Streams a Codex chat response by making a direct HTTP POST and
     /// parsing SSE from the raw byte stream, bypassing Content-Type
     /// validation that `reqwest-eventsource` enforces.
+    ///
+    /// `conversation_id` is threaded through so the HTTP fallback path can
+    /// capture the chatgpt.com backend's `x-codex-turn-state` response
+    /// header onto the same per-conversation session the WS transport
+    /// uses. Cross-transport completion: if a turn lands on the HTTP path
+    /// and the server returns a routing token, a subsequent turn that
+    /// re-engages the WS transport will replay the value so the
+    /// conversation stays pinned to the same backend shard.
     async fn chat_codex_stream(
         &self,
         headers: reqwest::header::HeaderMap,
         json_bytes: Vec<u8>,
+        conversation_id: Option<&str>,
     ) -> ResultStream<ChatCompletionMessage, anyhow::Error> {
         let response = self
             .http
@@ -583,6 +594,22 @@ impl<T: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig>>
 
             return Err(status_code_error(status, error_body))
                 .with_context(|| format_http_context(Some(status), "POST", &self.responses_url));
+        }
+
+        // Cross-transport `x-codex-turn-state` capture. When the chatgpt.com
+        // Codex backend returns a routing token on the HTTP fallback path,
+        // store it onto the same per-conversation `Session` the WS transport
+        // uses so a future turn that re-engages the WS transport replays
+        // the value on the upgrade request and stays pinned to the same
+        // backend shard. Mirrors upstream `openai/codex`'s
+        // `ModelClientSession::turn_state` capture pattern across both
+        // transports. Best-effort — runs only when a `conversation_id` is
+        // available; older callers that elide it (e.g. structured-output
+        // evals) keep the legacy stateless behaviour.
+        if let Some(conv_id) = conversation_id {
+            self.websocket_session(conv_id)
+                .record_turn_state_from_http_response(response.headers())
+                .await;
         }
 
         // Parse the raw byte stream as SSE events using eventsource-stream.

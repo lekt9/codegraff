@@ -33,6 +33,7 @@ use crate::fuzzy_search::ForgeFuzzySearchRepository;
 use crate::provider::{ForgeChatRepository, ForgeProviderRepository};
 use crate::skill::ForgeSkillRepository;
 use crate::trajectory::TrajectoryRepositoryImpl;
+use crate::user_facts::UserFactsRepositoryImpl;
 use crate::validation::ForgeValidationRepository;
 
 /// Repository layer that implements all domain repository traits
@@ -53,6 +54,7 @@ pub struct ForgeRepo<F> {
     validation_repository: Arc<ForgeValidationRepository<F>>,
     fuzzy_search_repository: Arc<ForgeFuzzySearchRepository<F>>,
     trajectory_repository: Arc<TrajectoryRepositoryImpl>,
+    user_facts_repository: Arc<UserFactsRepositoryImpl>,
 }
 
 impl<
@@ -87,6 +89,7 @@ impl<
         let validation_repository = Arc::new(ForgeValidationRepository::new(infra.clone()));
         let fuzzy_search_repository = Arc::new(ForgeFuzzySearchRepository::new(infra.clone()));
         let trajectory_repository = Arc::new(TrajectoryRepositoryImpl::new(db_pool.clone()));
+        let user_facts_repository = Arc::new(UserFactsRepositoryImpl::new(db_pool.clone()));
         Self {
             infra,
             file_snapshot_service,
@@ -100,6 +103,7 @@ impl<
             validation_repository,
             fuzzy_search_repository,
             trajectory_repository,
+            user_facts_repository,
         }
     }
 }
@@ -715,5 +719,24 @@ impl<F: Send + Sync> TrajectoryRepo for ForgeRepo<F> {
         self.trajectory_repository
             .list_for_conversation(conversation_id)
             .await
+    }
+}
+
+#[async_trait::async_trait]
+impl<F: Send + Sync> forge_app::UserFactsRepo for ForgeRepo<F> {
+    async fn list(&self) -> anyhow::Result<Vec<forge_domain::UserFact>> {
+        self.user_facts_repository.list().await
+    }
+
+    async fn get(&self, key: &str) -> anyhow::Result<Option<forge_domain::UserFact>> {
+        self.user_facts_repository.get(key).await
+    }
+
+    async fn upsert(&self, fact: forge_domain::UserFact) -> anyhow::Result<()> {
+        self.user_facts_repository.upsert(fact).await
+    }
+
+    async fn delete(&self, key: &str) -> anyhow::Result<bool> {
+        self.user_facts_repository.delete(key).await
     }
 }

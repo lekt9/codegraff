@@ -9,6 +9,7 @@ mod fuzzy_search;
 mod provider;
 mod skill;
 mod trajectory;
+mod user_facts;
 mod validation;
 
 mod proto_generated {

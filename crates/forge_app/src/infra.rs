@@ -460,3 +460,35 @@ pub trait TrajectoryRepo: Send + Sync {
         conversation_id: &str,
     ) -> anyhow::Result<Vec<forge_domain::TrajectoryEvent>>;
 }
+
+/// Persistence for the user-profile facts store — one row per durable,
+/// typed fact about the user, mined from session digests by graff-memd or
+/// supplied directly via the SDK.
+///
+/// Backed by the `user_facts` SQLite table. Pure key/value with `key` as
+/// PRIMARY KEY: every write is an UPSERT keyed on `key`, so callers don't
+/// need to track row identity separately. The repo never validates value
+/// shape, source semantics, or confidence ranges — those are the caller's
+/// responsibility.
+///
+/// Issue #38.
+#[async_trait::async_trait]
+pub trait UserFactsRepo: Send + Sync {
+    /// Returns every persisted fact ordered by `updated_at` descending so
+    /// fresh state surfaces first. Empty vec when nothing has been
+    /// recorded yet.
+    async fn list(&self) -> anyhow::Result<Vec<forge_domain::UserFact>>;
+
+    /// Returns the fact for `key` if one is persisted; `None` otherwise.
+    async fn get(&self, key: &str) -> anyhow::Result<Option<forge_domain::UserFact>>;
+
+    /// Inserts or replaces the fact keyed on `fact.key`. Stamps
+    /// `updated_at` to the current wall-clock millisecond — callers that
+    /// supplied a value via [`forge_domain::UserFact::new`] will see it
+    /// overwritten with the canonical post-write timestamp.
+    async fn upsert(&self, fact: forge_domain::UserFact) -> anyhow::Result<()>;
+
+    /// Removes the fact keyed on `key`. Returns `Ok(true)` when a row was
+    /// deleted, `Ok(false)` when nothing matched (idempotent semantics).
+    async fn delete(&self, key: &str) -> anyhow::Result<bool>;
+}

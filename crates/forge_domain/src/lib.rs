@@ -46,6 +46,7 @@ mod template;
 mod terminal_context;
 mod tools;
 mod trajectory;
+mod user_facts;
 
 mod tool_order;
 mod top_k;
@@ -104,6 +105,7 @@ pub use terminal_context::*;
 pub use tool_order::*;
 pub use tools::*;
 pub use trajectory::*;
+pub use user_facts::*;
 pub use top_k::*;
 pub use top_p::*;
 pub use transformer::*;

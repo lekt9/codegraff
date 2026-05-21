@@ -25,4 +25,14 @@ diesel::table! {
     }
 }
 
-diesel::allow_tables_to_appear_in_same_query!(conversations, trajectory_events,);
+diesel::table! {
+    user_facts (key) {
+        key -> Text,
+        value -> Text,
+        source -> Nullable<Text>,
+        confidence -> Nullable<Double>,
+        updated_at -> BigInt,
+    }
+}
+
+diesel::allow_tables_to_appear_in_same_query!(conversations, trajectory_events, user_facts,);

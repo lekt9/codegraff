@@ -8,8 +8,8 @@ use forge_app::{
     AgentProviderResolver, AgentRegistry, AppConfigService, AuthService, CommandInfra,
     CommandLoaderService, ConversationService, DataGenerationApp, EnvironmentInfra,
     FileDiscoveryService, ForgeApp, GitApp, GrpcInfra, McpConfigManager, McpService,
-    ProviderAuthService, ProviderService, Services, TrajectoryRepo, User, UserUsage, Walker,
-    WorkspaceService,
+    ProviderAuthService, ProviderService, Services, TrajectoryRepo, User, UserFactsRepo,
+    UserUsage, Walker, WorkspaceService,
 };
 use forge_config::ForgeConfig;
 use forge_domain::{Agent, ConsoleWriter, *};
@@ -79,6 +79,7 @@ impl<
         + SkillRepository
         + GrpcInfra
         + TrajectoryRepo
+        + UserFactsRepo
         + 'static,
 > API for ForgeAPI<A, F>
 {
@@ -286,6 +287,22 @@ impl<
             }
         });
         Ok(Box::pin(stream))
+    }
+
+    async fn list_user_facts(&self) -> anyhow::Result<Vec<UserFact>> {
+        UserFactsRepo::list(&*self.infra).await
+    }
+
+    async fn get_user_fact(&self, key: &str) -> anyhow::Result<Option<UserFact>> {
+        UserFactsRepo::get(&*self.infra, key).await
+    }
+
+    async fn upsert_user_fact(&self, fact: UserFact) -> anyhow::Result<()> {
+        UserFactsRepo::upsert(&*self.infra, fact).await
+    }
+
+    async fn delete_user_fact(&self, key: &str) -> anyhow::Result<bool> {
+        UserFactsRepo::delete(&*self.infra, key).await
     }
 
     async fn delete_conversation(&self, conversation_id: &ConversationId) -> anyhow::Result<()> {

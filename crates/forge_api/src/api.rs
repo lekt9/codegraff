@@ -4,7 +4,7 @@ use anyhow::Result;
 use forge_app::dto::ToolsOverview;
 use forge_app::{User, UserUsage};
 use forge_domain::{
-    AgentId, Effort, ModelId, ProviderModels, TrajectoryEvent, TrajectorySubscribeError,
+    AgentId, Effort, ModelId, ProviderModels, TrajectoryEvent, TrajectorySubscribeError, UserFact,
 };
 use forge_stream::MpscStream;
 use futures::stream::BoxStream;
@@ -102,6 +102,25 @@ pub trait API: Sync + Send {
         &self,
         conversation_id: Option<ConversationId>,
     ) -> Result<BoxStream<'static, Result<TrajectoryEvent, TrajectorySubscribeError>>>;
+
+    /// Returns every persisted user-profile fact ordered by `updated_at`
+    /// descending. Backed by the `user_facts` SQLite table; empty vec
+    /// when nothing has been recorded yet (issue #38).
+    async fn list_user_facts(&self) -> Result<Vec<UserFact>>;
+
+    /// Looks up the fact for `key`. `None` when no fact is persisted —
+    /// callers should not have to distinguish missing keys from errors.
+    async fn get_user_fact(&self, key: &str) -> Result<Option<UserFact>>;
+
+    /// Inserts or replaces the fact keyed on `fact.key`. The repo stamps
+    /// `updated_at` with the current wall-clock millisecond, so the value
+    /// passed in via [`forge_domain::UserFact::new`] is overwritten with
+    /// the canonical post-write timestamp.
+    async fn upsert_user_fact(&self, fact: UserFact) -> Result<()>;
+
+    /// Removes the fact keyed on `key`. Returns `Ok(true)` when a row was
+    /// deleted, `Ok(false)` when nothing matched (idempotent).
+    async fn delete_user_fact(&self, key: &str) -> Result<bool>;
 
     /// Permanently deletes a conversation
     ///

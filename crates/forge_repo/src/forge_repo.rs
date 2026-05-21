@@ -31,6 +31,7 @@ use crate::database::{DatabasePool, PoolConfig};
 use crate::fs_snap::ForgeFileSnapshotService;
 use crate::fuzzy_search::ForgeFuzzySearchRepository;
 use crate::provider::{ForgeChatRepository, ForgeProviderRepository};
+use crate::pending_nudges::NudgeRepositoryImpl;
 use crate::skill::ForgeSkillRepository;
 use crate::trajectory::TrajectoryRepositoryImpl;
 use crate::user_facts::UserFactsRepositoryImpl;
@@ -55,6 +56,7 @@ pub struct ForgeRepo<F> {
     fuzzy_search_repository: Arc<ForgeFuzzySearchRepository<F>>,
     trajectory_repository: Arc<TrajectoryRepositoryImpl>,
     user_facts_repository: Arc<UserFactsRepositoryImpl>,
+    nudge_repository: Arc<NudgeRepositoryImpl>,
 }
 
 impl<
@@ -90,6 +92,7 @@ impl<
         let fuzzy_search_repository = Arc::new(ForgeFuzzySearchRepository::new(infra.clone()));
         let trajectory_repository = Arc::new(TrajectoryRepositoryImpl::new(db_pool.clone()));
         let user_facts_repository = Arc::new(UserFactsRepositoryImpl::new(db_pool.clone()));
+        let nudge_repository = Arc::new(NudgeRepositoryImpl::new(db_pool.clone()));
         Self {
             infra,
             file_snapshot_service,
@@ -104,6 +107,7 @@ impl<
             fuzzy_search_repository,
             trajectory_repository,
             user_facts_repository,
+            nudge_repository,
         }
     }
 }
@@ -738,5 +742,32 @@ impl<F: Send + Sync> forge_app::UserFactsRepo for ForgeRepo<F> {
 
     async fn delete(&self, key: &str) -> anyhow::Result<bool> {
         self.user_facts_repository.delete(key).await
+    }
+}
+
+#[async_trait::async_trait]
+impl<F: Send + Sync> forge_app::NudgeRepo for ForgeRepo<F> {
+    async fn enqueue(&self, nudge: forge_domain::PendingNudge) -> anyhow::Result<i32> {
+        self.nudge_repository.enqueue(nudge).await
+    }
+
+    async fn next_unconsumed(
+        &self,
+        conversation_id: &str,
+    ) -> anyhow::Result<Vec<forge_domain::PendingNudge>> {
+        self.nudge_repository.next_unconsumed(conversation_id).await
+    }
+
+    async fn mark_consumed(&self, id: i32) -> anyhow::Result<bool> {
+        self.nudge_repository.mark_consumed(id).await
+    }
+
+    async fn list_for_conversation(
+        &self,
+        conversation_id: &str,
+    ) -> anyhow::Result<Vec<forge_domain::PendingNudge>> {
+        self.nudge_repository
+            .list_for_conversation(conversation_id)
+            .await
     }
 }

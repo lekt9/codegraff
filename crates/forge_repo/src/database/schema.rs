@@ -35,4 +35,20 @@ diesel::table! {
     }
 }
 
-diesel::allow_tables_to_appear_in_same_query!(conversations, trajectory_events, user_facts,);
+diesel::table! {
+    pending_nudges (id) {
+        id -> Integer,
+        conversation_id -> Text,
+        role -> Text,
+        content -> Text,
+        created_at -> BigInt,
+        consumed_at -> Nullable<BigInt>,
+    }
+}
+
+diesel::allow_tables_to_appear_in_same_query!(
+    conversations,
+    trajectory_events,
+    user_facts,
+    pending_nudges,
+);

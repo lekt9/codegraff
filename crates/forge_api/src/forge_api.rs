@@ -8,8 +8,8 @@ use forge_app::{
     AgentProviderResolver, AgentRegistry, AppConfigService, AuthService, CommandInfra,
     CommandLoaderService, ConversationService, DataGenerationApp, EnvironmentInfra,
     FileDiscoveryService, ForgeApp, GitApp, GrpcInfra, McpConfigManager, McpService,
-    ProviderAuthService, ProviderService, Services, TrajectoryRepo, User, UserFactsRepo,
-    UserUsage, Walker, WorkspaceService,
+    NudgeRepo, ProviderAuthService, ProviderService, Services, TrajectoryRepo, User,
+    UserFactsRepo, UserUsage, Walker, WorkspaceService,
 };
 use forge_config::ForgeConfig;
 use forge_domain::{Agent, ConsoleWriter, *};
@@ -80,6 +80,7 @@ impl<
         + GrpcInfra
         + TrajectoryRepo
         + UserFactsRepo
+        + NudgeRepo
         + 'static,
 > API for ForgeAPI<A, F>
 {
@@ -242,10 +243,9 @@ impl<
     ) -> anyhow::Result<Vec<TrajectoryEvent>> {
         // Walk every agent's events for this conversation in one query so
         // /trace can render the parent → child agent tree without needing
-        // to know each child agent_id ahead of time.
-        self.infra
-            .list_for_conversation(&conversation_id.to_string())
-            .await
+        // to know each child agent_id ahead of time. Disambiguated against
+        // `NudgeRepo::list_for_conversation` which has the same signature.
+        TrajectoryRepo::list_for_conversation(&*self.infra, &conversation_id.to_string()).await
     }
 
     async fn subscribe_trajectory(
@@ -303,6 +303,17 @@ impl<
 
     async fn delete_user_fact(&self, key: &str) -> anyhow::Result<bool> {
         UserFactsRepo::delete(&*self.infra, key).await
+    }
+
+    async fn enqueue_nudge(&self, nudge: PendingNudge) -> anyhow::Result<i32> {
+        NudgeRepo::enqueue(&*self.infra, nudge).await
+    }
+
+    async fn list_nudges(
+        &self,
+        conversation_id: &ConversationId,
+    ) -> anyhow::Result<Vec<PendingNudge>> {
+        NudgeRepo::list_for_conversation(&*self.infra, &conversation_id.to_string()).await
     }
 
     async fn delete_conversation(&self, conversation_id: &ConversationId) -> anyhow::Result<()> {

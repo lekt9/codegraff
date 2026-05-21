@@ -461,6 +461,46 @@ pub trait TrajectoryRepo: Send + Sync {
     ) -> anyhow::Result<Vec<forge_domain::TrajectoryEvent>>;
 }
 
+/// Persistence for the pending-nudges queue — out-of-process system /
+/// user message injection into an active conversation.
+///
+/// Backed by the `pending_nudges` SQLite table. graff-memd enqueues
+/// nudges from a sidecar; the orchestrator drains them at the start of
+/// each user turn, prepends them as messages with the role indicated by
+/// [`forge_domain::NudgeRole`], and stamps `consumed_at` so the same
+/// nudge isn't replayed.
+///
+/// Issue #37.
+#[async_trait::async_trait]
+pub trait NudgeRepo: Send + Sync {
+    /// Enqueue a new nudge. The repo stamps `created_at` server-side and
+    /// returns the assigned `id`. The caller's `created_at` value is
+    /// ignored (single source of truth).
+    async fn enqueue(&self, nudge: forge_domain::PendingNudge) -> anyhow::Result<i32>;
+
+    /// Returns every unconsumed nudge for `conversation_id` in FIFO order
+    /// (created_at asc, id asc). Empty vec when none are pending — the
+    /// orchestrator can call this on every user turn without a hot path
+    /// even when graff-memd is dormant.
+    async fn next_unconsumed(
+        &self,
+        conversation_id: &str,
+    ) -> anyhow::Result<Vec<forge_domain::PendingNudge>>;
+
+    /// Marks the nudge identified by `id` as consumed. Idempotent: a
+    /// row already marked is a no-op. Returns `Ok(true)` when the row
+    /// existed and was unconsumed, `Ok(false)` otherwise.
+    async fn mark_consumed(&self, id: i32) -> anyhow::Result<bool>;
+
+    /// Returns every nudge for `conversation_id`, consumed or not, in
+    /// reverse-chronological order. Used for inspection / debug — the
+    /// hot drain path is `next_unconsumed`.
+    async fn list_for_conversation(
+        &self,
+        conversation_id: &str,
+    ) -> anyhow::Result<Vec<forge_domain::PendingNudge>>;
+}
+
 /// Persistence for the user-profile facts store — one row per durable,
 /// typed fact about the user, mined from session digests by graff-memd or
 /// supplied directly via the SDK.

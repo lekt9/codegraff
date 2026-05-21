@@ -7,6 +7,7 @@ mod forge_repo;
 mod fs_snap;
 mod fuzzy_search;
 mod provider;
+mod pending_nudges;
 mod skill;
 mod trajectory;
 mod user_facts;

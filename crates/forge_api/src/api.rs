@@ -4,7 +4,8 @@ use anyhow::Result;
 use forge_app::dto::ToolsOverview;
 use forge_app::{User, UserUsage};
 use forge_domain::{
-    AgentId, Effort, ModelId, ProviderModels, TrajectoryEvent, TrajectorySubscribeError, UserFact,
+    AgentId, Effort, ModelId, PendingNudge, ProviderModels, TrajectoryEvent,
+    TrajectorySubscribeError, UserFact,
 };
 use forge_stream::MpscStream;
 use futures::stream::BoxStream;
@@ -121,6 +122,16 @@ pub trait API: Sync + Send {
     /// Removes the fact keyed on `key`. Returns `Ok(true)` when a row was
     /// deleted, `Ok(false)` when nothing matched (idempotent).
     async fn delete_user_fact(&self, key: &str) -> Result<bool>;
+
+    /// Enqueues a pending nudge to be drained at the start of the next
+    /// user turn for `nudge.conversation_id`. Returns the assigned row
+    /// id. Issue #37.
+    async fn enqueue_nudge(&self, nudge: PendingNudge) -> Result<i32>;
+
+    /// Lists every nudge for `conversation_id`, consumed or not, in
+    /// reverse-chronological order. Used for inspection / debug — the
+    /// hot drain path is internal to the orchestrator (`next_unconsumed`).
+    async fn list_nudges(&self, conversation_id: &ConversationId) -> Result<Vec<PendingNudge>>;
 
     /// Permanently deletes a conversation
     ///

@@ -527,7 +527,24 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
 
         self.trace_user();
         self.hydrate_caches();
-        self.init_conversation().await?;
+        let conversation_id = self.init_conversation().await?;
+
+        // Best-effort eager Codex Responses WebSocket preconnect. No-op for
+        // every non-Codex provider and silently dropped when no session is
+        // configured yet — see `API::preconnect_codex_websocket`. Fired as a
+        // detached task so the prompt is ready immediately while the
+        // handshake races in the background; the first user turn picks up
+        // the cached session if it lands in time, otherwise reconnects
+        // through the normal path.
+        let api = self.api.clone();
+        tokio::spawn(async move {
+            if let Err(err) = api.preconnect_codex_websocket(&conversation_id).await {
+                tracing::debug!(
+                    error = %err,
+                    "skipping Codex WebSocket preconnect (no default provider configured)"
+                );
+            }
+        });
 
         // Check for dispatch flag first
         if let Some(dispatch_json) = self.cli.event.clone() {

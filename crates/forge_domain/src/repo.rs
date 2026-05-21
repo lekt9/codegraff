@@ -104,6 +104,17 @@ pub trait ChatRepository: Send + Sync {
         provider: Provider<Url>,
     ) -> ResultStream<ChatCompletionMessage, anyhow::Error>;
     async fn models(&self, provider: Provider<Url>) -> anyhow::Result<Vec<Model>>;
+
+    /// Eagerly opens (and stashes) a transport connection for the given
+    /// provider + conversation so the first real turn skips the TLS handshake
+    /// + protocol upgrade latency. Currently only the Codex Responses
+    /// WebSocket transport implements this; the default is a no-op for every
+    /// other provider.
+    ///
+    /// Best-effort by design: implementations must swallow failures and never
+    /// panic. The caller's next real turn will reconnect through the normal
+    /// path if the eager connect did not succeed.
+    async fn preconnect_websocket(&self, _provider: Provider<Url>, _conversation_id: &str) {}
 }
 
 #[async_trait::async_trait]

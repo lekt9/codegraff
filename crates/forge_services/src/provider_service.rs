@@ -132,6 +132,12 @@ impl<R: ChatRepository + ProviderRepository> ProviderService for ForgeProviderSe
     async fn migrate_env_credentials(&self) -> Result<Option<MigrationResult>> {
         self.repository.migrate_env_credentials().await
     }
+
+    async fn preconnect_websocket(&self, provider: Provider<Url>, conversation_id: &str) {
+        self.repository
+            .preconnect_websocket(provider, conversation_id)
+            .await;
+    }
 }
 
 #[cfg(test)]

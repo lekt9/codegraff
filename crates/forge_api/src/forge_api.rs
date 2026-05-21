@@ -463,6 +463,20 @@ impl<
         self.services.get_provider(model_config.provider).await
     }
 
+    async fn preconnect_codex_websocket(
+        &self,
+        conversation_id: &ConversationId,
+    ) -> Result<()> {
+        // Resolve the active session's provider. If none is configured yet,
+        // surface the error to the caller — preconnect is best-effort, so
+        // the TUI startup wiring will silently drop it.
+        let provider = self.get_default_provider().await?;
+        self.services
+            .preconnect_websocket(provider, &conversation_id.into_string())
+            .await;
+        Ok(())
+    }
+
     async fn mcp_auth(&self, server_url: &str) -> Result<()> {
         let env = self.services.get_environment().clone();
         forge_infra::mcp_auth(server_url, &env).await

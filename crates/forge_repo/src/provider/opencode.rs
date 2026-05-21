@@ -140,6 +140,21 @@ impl<F: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig> + Sync>
             Ok(vec![])
         }
     }
+
+    /// Best-effort eager transport preconnect. OpenCode Zen has no
+    /// conversation-scoped `conversation_id` at startup (the per-turn model
+    /// determines the backend), so this is a no-op — the underlying Codex
+    /// repo will reconnect on the first real turn through the normal path.
+    pub async fn preconnect_websocket(
+        &self,
+        _provider: Provider<Url>,
+        _conversation_id: &str,
+    ) {
+        // OpenCode Zen routes per-model rather than per-conversation, so the
+        // preconnect would need to guess which inner backend the first turn
+        // will use. Leave as a no-op; the user can opt in later by setting
+        // their default agent's model explicitly.
+    }
 }
 
 /// Backend type for OpenCode Zen routing

@@ -76,6 +76,12 @@ impl<F: EnvironmentInfra<Config = forge_config::ForgeConfig> + HttpInfra + Sync>
         self.router.chat(model_id, context, provider).await
     }
 
+    async fn preconnect_websocket(&self, provider: Provider<Url>, conversation_id: &str) {
+        self.router
+            .preconnect_websocket(provider, conversation_id)
+            .await;
+    }
+
     async fn models(&self, provider: Provider<Url>) -> anyhow::Result<Vec<Model>> {
         use forge_app::KVStore;
 
@@ -189,6 +195,60 @@ impl<F: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig> + Sync>
                 "Provider response type not configured for provider: {}",
                 provider.id
             )),
+        }
+    }
+
+    /// Routes a best-effort eager transport preconnect to the right backend.
+    /// Only the Codex Responses route currently does any work; every other
+    /// arm falls through to [`ChatRepository`]'s default no-op via the
+    /// per-repo trait dispatch.
+    async fn preconnect_websocket(&self, provider: Provider<Url>, conversation_id: &str) {
+        match provider.response {
+            Some(ProviderResponse::OpenAI) => {
+                // Codex routes the gpt-5 family + the CODEX provider id through
+                // the Responses-API repo even when the response type is
+                // OpenAI, so match the same dispatch logic used by `chat`.
+                let is_codex_route = provider.id == ProviderId::CODEX;
+                if is_codex_route {
+                    self.codex_repo
+                        .preconnect_websocket(provider, conversation_id)
+                        .await;
+                } else {
+                    self.openai_repo
+                        .preconnect_websocket(provider, conversation_id)
+                        .await;
+                }
+            }
+            Some(ProviderResponse::OpenAIResponses) => {
+                self.codex_repo
+                    .preconnect_websocket(provider, conversation_id)
+                    .await;
+            }
+            Some(ProviderResponse::Anthropic) => {
+                self.anthropic_repo
+                    .preconnect_websocket(provider, conversation_id)
+                    .await;
+            }
+            Some(ProviderResponse::Bedrock) => {
+                self.bedrock_repo
+                    .preconnect_websocket(provider, conversation_id)
+                    .await;
+            }
+            Some(ProviderResponse::Google) => {
+                self.google_repo
+                    .preconnect_websocket(provider, conversation_id)
+                    .await;
+            }
+            Some(ProviderResponse::OpenCode) => {
+                self.opencode_zen_repo
+                    .preconnect_websocket(provider, conversation_id)
+                    .await;
+            }
+            None => {
+                // Provider not configured — nothing to preconnect. The next
+                // real chat call will surface this misconfiguration with a
+                // helpful error; preconnect stays silent on purpose.
+            }
         }
     }
 }

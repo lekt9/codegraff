@@ -665,16 +665,12 @@ impl<T: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig>>
     ///   fallback already tripped).
     /// - `openai_responses_prewarm = false` in `.forge.toml` (default).
     ///
-    /// Intended to be called from session-startup code paths after auth
-    /// has resolved and before the first user input is awaited.
-    ///
-    /// `#[allow(dead_code)]`: deliberately-public API exposed for the
-    /// TUI/CLI startup-path wiring, which is a separate follow-up PR.
-    /// Until that wiring lands, the only in-crate caller is
-    /// `#[cfg(test)]`, so the `cargo check --lib` build flags it as
-    /// dead under CI's `-D warnings`. The annotation drops the moment
-    /// the startup path is wired up.
-    #[allow(dead_code)]
+    /// Called from the TUI session-startup path via
+    /// [`OpenAIResponsesResponseRepository::preconnect_websocket`] →
+    /// [`ChatRepository::preconnect_websocket`] →
+    /// [`ProviderService::preconnect_websocket`] →
+    /// `API::preconnect_codex_websocket`, fired as a fire-and-forget task so
+    /// nothing blocks the prompt readiness.
     pub async fn preconnect_websocket(&self, conversation_id: &str) {
         // Gate 1: config opt-in. Default off so scripted invocations
         // don't pay an eager-connect cost they may never use.
@@ -1194,6 +1190,22 @@ impl<F: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig> + 'stat
             }
             None => Ok(vec![]),
         }
+    }
+
+    /// Codex-specific override of [`ChatRepository::preconnect_websocket`]:
+    /// builds an [`OpenAIResponsesProvider`] that shares this repository's
+    /// per-conversation [`WebSocketSessions`] + sticky `ws_disabled` flag and
+    /// delegates to its best-effort eager-connect path. Failures are logged
+    /// inside the provider; nothing is propagated.
+    async fn preconnect_websocket(&self, provider: Provider<Url>, conversation_id: &str) {
+        let provider_client: OpenAIResponsesProvider<F> =
+            OpenAIResponsesProvider::with_websocket_state(
+                provider,
+                self.infra.clone(),
+                self.websocket_sessions.clone(),
+                self.ws_disabled.clone(),
+            );
+        provider_client.preconnect_websocket(conversation_id).await;
     }
 }
 
@@ -2727,6 +2739,37 @@ mod tests {
         });
         let provider_impl = OpenAIResponsesProvider::<MockHttpClient>::new(provider, infra);
         provider_impl.preconnect_websocket("conv-1").await;
+    }
+
+    /// `OpenAIResponsesResponseRepository::preconnect_websocket` is the
+    /// production wire-path: it builds an internal provider that shares the
+    /// repository's `WebSocketSessions` + `WsDisabledFlag` and delegates to
+    /// the leaf preconnect. Default `openai_responses_prewarm = false` keeps
+    /// it as a no-op — verifying through the trait dispatch makes sure the
+    /// TUI startup wiring doesn't accidentally bypass the opt-in gate.
+    #[tokio::test]
+    async fn test_response_repository_preconnect_websocket_noop_when_prewarm_disabled() {
+        use forge_domain::ChatRepository;
+        let provider = Provider {
+            id: ProviderId::CODEX,
+            provider_type: forge_domain::ProviderType::Llm,
+            response: Some(ProviderResponse::OpenAIResponses),
+            url: Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap(),
+            credential: make_credential(ProviderId::CODEX, "test-token"),
+            custom_headers: None,
+            auth_methods: vec![],
+            url_params: vec![],
+            models: None,
+        };
+        let infra = Arc::new(MockHttpClient {
+            client: reqwest::Client::new(),
+            config_websocket: Arc::new(std::sync::Mutex::new(None)),
+            config_beta_features: Arc::new(std::sync::Mutex::new(None)),
+            config_turn_metadata: Arc::new(std::sync::Mutex::new(None)),
+            config_attestation_token: Arc::new(std::sync::Mutex::new(None)),
+        });
+        let repo = OpenAIResponsesResponseRepository::new(infra);
+        repo.preconnect_websocket(provider, "conv-1").await;
     }
 
     /// On Unix the freshly-generated file must be `0o600` (owner

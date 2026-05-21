@@ -146,6 +146,29 @@ pub trait API: Sync + Send {
     /// Delegates to [`Self::get_session_config`] and resolves the provider.
     async fn get_default_provider(&self) -> anyhow::Result<Provider<Url>>;
 
+    /// Best-effort eager Codex Responses WebSocket preconnect.
+    ///
+    /// Mirrors upstream `openai/codex`'s `preconnect_websocket`: when the
+    /// active session is configured for the Codex provider AND the user has
+    /// opted into `openai_responses_prewarm`, opens the WebSocket transport
+    /// in advance so the first real turn skips the TLS handshake + WS
+    /// upgrade latency. For any other provider / configuration this is a
+    /// no-op that resolves immediately.
+    ///
+    /// Intended to be called from the TUI startup path as a fire-and-forget
+    /// `tokio::spawn` right after `init_conversation` returns. The method
+    /// itself never panics; any failure is logged inside the repository
+    /// layer.
+    ///
+    /// # Errors
+    /// Returns the error from default-provider resolution if no session is
+    /// configured yet. Callers should silently drop this — preconnect is
+    /// purely an optimization.
+    async fn preconnect_codex_websocket(
+        &self,
+        conversation_id: &ConversationId,
+    ) -> anyhow::Result<()>;
+
     /// Applies one or more configuration mutations atomically.
     ///
     /// Each operation in `ops` is applied in order and persisted as a single

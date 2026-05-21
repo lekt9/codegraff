@@ -177,6 +177,13 @@ pub trait ProviderService: Send + Sync {
     async fn migrate_env_credentials(
         &self,
     ) -> anyhow::Result<Option<forge_domain::MigrationResult>>;
+
+    /// Best-effort eager transport preconnect for the given provider +
+    /// conversation. Only the Codex Responses WebSocket route currently does
+    /// any work; default no-op via [`ChatRepository::preconnect_websocket`]
+    /// for every other provider. Failures are swallowed inside the repository
+    /// layer and never propagated.
+    async fn preconnect_websocket(&self, _provider: Provider<Url>, _conversation_id: &str) {}
 }
 /// Manages user preferences for default providers and models.
 #[async_trait::async_trait]
@@ -684,6 +691,12 @@ impl<I: Services> ProviderService for I {
         &self,
     ) -> anyhow::Result<Option<forge_domain::MigrationResult>> {
         self.provider_service().migrate_env_credentials().await
+    }
+
+    async fn preconnect_websocket(&self, provider: Provider<Url>, conversation_id: &str) {
+        self.provider_service()
+            .preconnect_websocket(provider, conversation_id)
+            .await;
     }
 }
 

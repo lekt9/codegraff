@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use anyhow::Result;
 use forge_app::dto::ToolsOverview;
 use forge_app::{User, UserUsage};
-use forge_domain::{AgentId, Effort, ModelId, ProviderModels, TrajectoryEvent};
+use forge_domain::{
+    AgentId, Effort, ModelId, ProviderModels, TrajectoryEvent, TrajectorySubscribeError,
+};
 use forge_stream::MpscStream;
 use futures::stream::BoxStream;
 use url::Url;
@@ -77,6 +79,29 @@ pub trait API: Sync + Send {
         &self,
         conversation_id: &ConversationId,
     ) -> Result<Vec<TrajectoryEvent>>;
+
+    /// Subscribes to live trajectory events.
+    ///
+    /// Returns a stream that yields each [`TrajectoryEvent`] persisted by
+    /// the active session's recorders, including events from any subagent
+    /// dispatches. When `conversation_id` is `Some`, only events tagged
+    /// with that conversation pass through; otherwise every event flows
+    /// (useful for telemetry sinks observing the whole process).
+    ///
+    /// Subscribers that fall behind receive a [`Result::Err`] carrying
+    /// [`forge_domain::TrajectorySubscribeError::Lagged`] and then
+    /// continue from the head — they never silently miss events without
+    /// being told. Dropping the stream cancels the underlying broadcast
+    /// receiver cleanly with no leaked tokio tasks.
+    ///
+    /// Implementation note: backed by a `tokio::sync::broadcast` channel
+    /// whose sender lives on the `ForgeAPI` for the process lifetime, so
+    /// this API never returns `Err` for "no live recorder" — it just
+    /// blocks until the first event lands.
+    async fn subscribe_trajectory(
+        &self,
+        conversation_id: Option<ConversationId>,
+    ) -> Result<BoxStream<'static, Result<TrajectoryEvent, TrajectorySubscribeError>>>;
 
     /// Permanently deletes a conversation
     ///

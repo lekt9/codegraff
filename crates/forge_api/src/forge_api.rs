@@ -25,11 +25,20 @@ use crate::API;
 pub struct ForgeAPI<S, F> {
     services: Arc<S>,
     infra: Arc<F>,
+    /// Process-wide live trajectory event fan-out. Cloned into every
+    /// [`forge_app::TrajectoryRecorder`] this API constructs so the
+    /// `subscribe_trajectory` API and downstream SDK consumers see the
+    /// same stream of events the SQLite recorder writes.
+    trajectory_hub: forge_app::TrajectoryHub,
 }
 
 impl<A, F> ForgeAPI<A, F> {
     pub fn new(services: Arc<A>, infra: Arc<F>) -> Self {
-        Self { services, infra }
+        Self {
+            services,
+            infra,
+            trajectory_hub: forge_app::TrajectoryHub::default(),
+        }
     }
 
     /// Creates a ForgeApp instance with the current services and latest config.
@@ -156,22 +165,31 @@ impl<
             .next_seq_for(&chat.conversation_id.to_string(), agent_id.as_str())
             .await
             .unwrap_or(0);
-        let recorder = Arc::new(forge_app::TrajectoryRecorder::new(
-            trajectory_repo.clone(),
-            chat.conversation_id.to_string(),
-            agent_id.as_str().to_string(),
-            None,
-            initial_seq,
-        ));
+        let recorder = Arc::new(
+            forge_app::TrajectoryRecorder::new(
+                trajectory_repo.clone(),
+                chat.conversation_id.to_string(),
+                agent_id.as_str().to_string(),
+                None,
+                initial_seq,
+            )
+            .with_broadcast(self.trajectory_hub.sender()),
+        );
 
         // Also thread the raw repo so AgentExecutor (issue #33) can build
         // child recorders when subagents are dispatched. Without this,
         // /trace only sees the parent agent's tool calls; with it, every
         // dispatched child's internal tool calls get persisted under the
         // child's own `(conversation_id, agent_id)`.
+        //
+        // The trajectory hub is threaded the same way so live subscribers
+        // (issue #39) see every event regardless of dispatch depth — both
+        // the parent's tool calls and any subagent's tool calls fan out to
+        // the same broadcast.
         self.app()
             .with_trajectory_recorder(Some(recorder))
             .with_trajectory_repo(Some(trajectory_repo))
+            .with_trajectory_hub(Some(self.trajectory_hub.clone()))
             .chat(agent_id, chat)
             .await
     }
@@ -229,6 +247,46 @@ impl<
             .await
     }
 
+    async fn subscribe_trajectory(
+        &self,
+        conversation_id: Option<ConversationId>,
+    ) -> anyhow::Result<
+        BoxStream<'static, anyhow::Result<TrajectoryEvent, TrajectorySubscribeError>>,
+    > {
+        use futures::StreamExt;
+        use tokio_stream::wrappers::BroadcastStream;
+        use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
+
+        let receiver = self.trajectory_hub.subscribe();
+        let filter_conv_id = conversation_id.map(|id| id.into_string());
+
+        // Wrap the broadcast receiver in tokio-stream's BroadcastStream so
+        // it implements `futures::Stream`. BroadcastStream maps the
+        // broadcast Lagged variant to its own `BroadcastStreamRecvError`
+        // and translates the channel-closed case to stream termination —
+        // we just need to remap the lag error to our public type and run
+        // the optional conversation-id filter.
+        let stream = BroadcastStream::new(receiver).filter_map(move |item| {
+            let filter = filter_conv_id.clone();
+            async move {
+                match item {
+                    Ok(event) => match filter {
+                        Some(ref id) if event.conversation_id != *id => None,
+                        _ => Some(Ok(event)),
+                    },
+                    Err(BroadcastStreamRecvError::Lagged(count)) => {
+                        tracing::warn!(
+                            count,
+                            "trajectory subscriber lagged behind; \
+                             advancing past the dropped window"
+                        );
+                        Some(Err(TrajectorySubscribeError::Lagged { count }))
+                    }
+                }
+            }
+        });
+        Ok(Box::pin(stream))
+    }
 
     async fn delete_conversation(&self, conversation_id: &ConversationId) -> anyhow::Result<()> {
         self.services.delete_conversation(conversation_id).await

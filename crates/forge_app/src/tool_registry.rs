@@ -55,6 +55,15 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ToolReg
         self
     }
 
+    /// Threads the live-event broadcast hub down to the embedded
+    /// `AgentExecutor`. See `ForgeApp::with_trajectory_hub` for the full
+    /// plumbing path. Builder-style; returns self so callers can chain.
+    #[must_use]
+    pub fn with_trajectory_hub(mut self, hub: Option<crate::TrajectoryHub>) -> Self {
+        self.agent_executor = self.agent_executor.with_trajectory_hub(hub);
+        self
+    }
+
     async fn call_with_timeout<F, Fut>(
         &self,
         tool_name: &ToolName,

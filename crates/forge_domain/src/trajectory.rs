@@ -122,6 +122,26 @@ impl TrajectoryPayload {
     }
 }
 
+/// Errors surfaced by [`API::subscribe_trajectory`] mid-stream.
+///
+/// The successful payload is `TrajectoryEvent`; this enum covers the two
+/// failure modes a broadcast subscription can encounter. Subscribers
+/// SHOULD continue consuming the stream after seeing one — the broadcast
+/// channel automatically advances past the lagged or closed window and
+/// the next live event is delivered cleanly.
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
+pub enum TrajectorySubscribeError {
+    /// The subscriber fell behind by more than the buffer capacity.
+    /// `count` is the number of events that were skipped.
+    #[error("trajectory subscriber lagged behind by {count} event(s)")]
+    Lagged { count: u64 },
+    /// The broadcast sender was dropped (process is shutting down or the
+    /// trajectory hub was torn down). The stream will end after this
+    /// error.
+    #[error("trajectory broadcast channel closed")]
+    Closed,
+}
+
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;

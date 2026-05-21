@@ -56,6 +56,10 @@ pub struct ForgeApp<S> {
     /// recorders when subagents are dispatched (issue #33). Set alongside
     /// `trajectory_recorder` by the API layer.
     trajectory_repo: Option<Arc<dyn crate::TrajectoryRepo>>,
+    /// Optional live-event broadcast hub. Threaded into child recorders so
+    /// subscribers see every event regardless of dispatch depth. Mirrors
+    /// `trajectory_repo` for the streaming side of recording (issue #39).
+    trajectory_hub: Option<crate::TrajectoryHub>,
 }
 
 impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ForgeApp<S> {
@@ -66,6 +70,7 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ForgeAp
             services,
             trajectory_recorder: None,
             trajectory_repo: None,
+            trajectory_hub: None,
         }
     }
 
@@ -93,6 +98,17 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ForgeAp
     ) -> Self {
         self.trajectory_repo = repo.clone();
         self.tool_registry = self.tool_registry.with_trajectory_repo(repo);
+        self
+    }
+
+    /// Attach the live-event broadcast hub so child-agent dispatches share
+    /// the same subscriber fan-out as the parent. Threaded through to the
+    /// embedded `ToolRegistry`'s `AgentExecutor` (mirrors
+    /// `with_trajectory_repo`). Issue #39.
+    #[must_use]
+    pub fn with_trajectory_hub(mut self, hub: Option<crate::TrajectoryHub>) -> Self {
+        self.trajectory_hub = hub.clone();
+        self.tool_registry = self.tool_registry.with_trajectory_hub(hub);
         self
     }
 

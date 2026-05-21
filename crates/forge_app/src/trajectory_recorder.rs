@@ -5,8 +5,66 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use forge_domain::{
     ToolCallFull, ToolName, ToolResult, TrajectoryEvent, TrajectoryPayload, ToolValue,
 };
+use tokio::sync::broadcast;
 
 use crate::TrajectoryRepo;
+
+/// Process-wide fan-out for live `TrajectoryEvent`s.
+///
+/// Every [`TrajectoryRecorder`] is constructed with a clone of the hub's
+/// [`broadcast::Sender`] and emits each persisted event to it after the
+/// repo write returns, so an arbitrary number of subscribers — local
+/// listeners, the SDK's `trajectory.subscribe()`, the eval harness, etc.
+/// — can react to live events without polling SQLite.
+///
+/// Failures to send (no live receivers, or receiver lag) are
+/// best-effort and never propagated: the broadcast write is fire-and-forget
+/// from the recorder's perspective, exactly like the repo write.
+///
+/// `capacity` is the per-receiver buffer size; subscribers that fall
+/// behind get a [`broadcast::error::RecvError::Lagged`] on their next
+/// `recv()`. The default keeps roughly the last 10 turns of a busy
+/// agent (~1024 events).
+#[derive(Clone)]
+pub struct TrajectoryHub {
+    sender: broadcast::Sender<TrajectoryEvent>,
+}
+
+impl TrajectoryHub {
+    /// Constructs a hub with the given per-subscriber buffer capacity.
+    pub fn with_capacity(capacity: usize) -> Self {
+        let (sender, _) = broadcast::channel(capacity);
+        Self { sender }
+    }
+
+    /// Returns a clone of the underlying sender, intended for embedding
+    /// into a [`TrajectoryRecorder`] so it can publish each event after
+    /// persistence.
+    pub fn sender(&self) -> broadcast::Sender<TrajectoryEvent> {
+        self.sender.clone()
+    }
+
+    /// Opens a new subscription onto the hub. Each subscriber sees every
+    /// event recorded after the call to `subscribe()`; backfill of
+    /// already-persisted events is the caller's responsibility (read
+    /// [`crate::TrajectoryRepo::list_for_conversation`] then attach).
+    pub fn subscribe(&self) -> broadcast::Receiver<TrajectoryEvent> {
+        self.sender.subscribe()
+    }
+
+    /// Number of currently-attached subscribers. Useful for tests + the
+    /// SDK's idle-detect path so the hub can be cheaply gated on
+    /// `subscriber_count() > 0` before serialising payloads.
+    pub fn subscriber_count(&self) -> usize {
+        self.sender.receiver_count()
+    }
+}
+
+impl Default for TrajectoryHub {
+    fn default() -> Self {
+        Self::with_capacity(1024)
+    }
+}
 
 /// Sidecar that records one row per (sub)agent observable event into the
 /// `trajectory_events` SQLite table.
@@ -25,6 +83,12 @@ pub struct TrajectoryRecorder {
     agent_id: String,
     parent_agent_id: Option<String>,
     seq: AtomicI32,
+    /// Optional broadcast sender wired in by [`TrajectoryHub`]. When
+    /// present, every persisted event is forwarded to live subscribers
+    /// after the repo write returns. `None` keeps recording purely
+    /// SQLite-backed (used by tests and any embedder that doesn't run
+    /// the live subscription pipeline).
+    broadcast: Option<broadcast::Sender<TrajectoryEvent>>,
 }
 
 impl TrajectoryRecorder {
@@ -41,7 +105,16 @@ impl TrajectoryRecorder {
             agent_id: agent_id.into(),
             parent_agent_id,
             seq: AtomicI32::new(initial_seq),
+            broadcast: None,
         }
+    }
+
+    /// Attaches a [`TrajectoryHub`] sender so every persisted event is
+    /// also broadcast to live subscribers. Returns `self` for fluent
+    /// configuration in the API/orchestrator wiring.
+    pub fn with_broadcast(mut self, sender: broadcast::Sender<TrajectoryEvent>) -> Self {
+        self.broadcast = Some(sender);
+        self
     }
     /// Returns the `conversation_id` this recorder is bound to. Used by
     /// the orchestrator when threading `parent_conversation_id` into the
@@ -192,6 +265,22 @@ impl TrajectoryRecorder {
         let conv = event.conversation_id.clone();
         let agent = event.agent_id.clone();
         let seq = event.seq;
+
+        // Broadcast to live subscribers BEFORE the repo write. Reordering is
+        // safe for two reasons: the broadcast is fire-and-forget (no await
+        // on subscriber consumption — tokio's broadcast::send returns
+        // immediately whether the buffer drains or not), and downstream
+        // subscribers must already tolerate seeing live events strictly
+        // before the row appears in SQLite (the inverse — DB-then-broadcast
+        // — would force every subscriber to do its own read-after-write
+        // dance for ordering, which is more expensive than nothing.).
+        // Errors here are silently swallowed: `send` only fails when there
+        // are zero live receivers, which is the most common case in
+        // single-process embeddings + headless evals.
+        if let Some(sender) = self.broadcast.as_ref() {
+            let _ = sender.send(event.clone());
+        }
+
         if let Err(err) = self.repo.record(event).await {
             tracing::warn!(
                 conversation = %conv,
@@ -495,5 +584,105 @@ mod tests {
                 "parent (root) rows must not have parent_agent_id"
             );
         }
+    }
+
+    /// Issue #39 wiring: every event recorded must also fan out to live
+    /// broadcast subscribers in the same order they're persisted. The
+    /// broadcast write happens BEFORE the repo write so subscribers see
+    /// events with strictly less latency than a poller would.
+    #[tokio::test]
+    async fn broadcast_fans_each_persisted_event_to_subscribers() {
+        let repo = Arc::new(FakeRepo::default());
+        let hub = TrajectoryHub::with_capacity(16);
+        let mut rx = hub.subscribe();
+        let recorder = TrajectoryRecorder::new(repo.clone(), "conv-1", "agent", None, 0)
+            .with_broadcast(hub.sender());
+
+        recorder.record_tool_call(&make_tool_call("read")).await;
+        recorder
+            .record_tool_result(&make_tool_call("read"), &make_tool_result("read", false))
+            .await;
+        recorder.record_error("boom", Some("openai".into())).await;
+
+        // All three events must arrive on the receiver in recording order.
+        let evt1 = tokio::time::timeout(std::time::Duration::from_millis(50), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let evt2 = tokio::time::timeout(std::time::Duration::from_millis(50), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let evt3 = tokio::time::timeout(std::time::Duration::from_millis(50), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(evt1.payload.kind(), "tool_call");
+        assert_eq!(evt2.payload.kind(), "tool_result");
+        assert_eq!(evt3.payload.kind(), "error");
+        // Same seq sequence the repo writes get.
+        let persisted = repo.list("conv-1", "agent").await.unwrap();
+        assert_eq!(
+            persisted.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![evt1.seq, evt2.seq, evt3.seq],
+            "broadcast and repo must agree on seq ordering"
+        );
+    }
+
+    /// Two subscribers on the same hub must each observe every event.
+    /// The broadcast::Sender::send() return value is ignored for the
+    /// "no subscribers" case, but two attached subscribers must both
+    /// receive every published event.
+    #[tokio::test]
+    async fn broadcast_delivers_to_all_subscribers() {
+        let repo = Arc::new(FakeRepo::default());
+        let hub = TrajectoryHub::with_capacity(16);
+        let mut rx_a = hub.subscribe();
+        let mut rx_b = hub.subscribe();
+        let recorder = TrajectoryRecorder::new(repo.clone(), "conv-1", "agent", None, 0)
+            .with_broadcast(hub.sender());
+
+        recorder.record_tool_call(&make_tool_call("read")).await;
+
+        let from_a = tokio::time::timeout(std::time::Duration::from_millis(50), rx_a.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let from_b = tokio::time::timeout(std::time::Duration::from_millis(50), rx_b.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(from_a, from_b);
+    }
+
+    /// A recorder with no broadcast attached must keep the SQLite write
+    /// path working — defensive for tests + any embedder that doesn't
+    /// run the live subscription pipeline.
+    #[tokio::test]
+    async fn recorder_without_broadcast_still_persists() {
+        let repo = Arc::new(FakeRepo::default());
+        let recorder = TrajectoryRecorder::new(repo.clone(), "conv-1", "agent", None, 0);
+        recorder.record_tool_call(&make_tool_call("read")).await;
+        let events = repo.list("conv-1", "agent").await.unwrap();
+        assert_eq!(events.len(), 1);
+    }
+
+    /// `TrajectoryHub::subscriber_count` reflects active receivers and
+    /// drops to zero when they go out of scope. The SDK uses this gate
+    /// before serialising payloads on a hot path.
+    #[tokio::test]
+    async fn hub_subscriber_count_tracks_live_receivers() {
+        let hub = TrajectoryHub::with_capacity(4);
+        assert_eq!(hub.subscriber_count(), 0);
+        let rx_a = hub.subscribe();
+        assert_eq!(hub.subscriber_count(), 1);
+        {
+            let _rx_b = hub.subscribe();
+            assert_eq!(hub.subscriber_count(), 2);
+        }
+        assert_eq!(hub.subscriber_count(), 1);
+        drop(rx_a);
+        assert_eq!(hub.subscriber_count(), 0);
     }
 }

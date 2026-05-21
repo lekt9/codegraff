@@ -26,6 +26,11 @@ pub struct AgentExecutor<S> {
     /// a `ToolRegistry`. `None` disables child recording (e.g. tests that
     /// don't care about telemetry).
     trajectory_repo: Option<Arc<dyn TrajectoryRepo>>,
+    /// Optional live-event fan-out. When present, every child recorder
+    /// constructed here is wired with a [`crate::TrajectoryHub`] sender so
+    /// subagent events flow into the same broadcast the parent uses.
+    /// Mirrors `trajectory_repo` for the streaming side of recording.
+    trajectory_hub: Option<crate::TrajectoryHub>,
 }
 
 impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> AgentExecutor<S> {
@@ -34,6 +39,7 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> AgentEx
             services,
             tool_agents: Arc::new(RwLock::new(None)),
             trajectory_repo: None,
+            trajectory_hub: None,
         }
     }
 
@@ -46,6 +52,17 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> AgentEx
     #[must_use]
     pub fn with_trajectory_repo(mut self, repo: Option<Arc<dyn TrajectoryRepo>>) -> Self {
         self.trajectory_repo = repo;
+        self
+    }
+
+    /// Wires in a live-event broadcast hub. Child recorders constructed
+    /// here will fan events out to subscribers in addition to the SQLite
+    /// write. Threaded from `ForgeAPI` → `ForgeApp::with_trajectory_hub`
+    /// → `ToolRegistry::with_trajectory_hub` → here, mirroring the repo
+    /// plumbing path.
+    #[must_use]
+    pub fn with_trajectory_hub(mut self, hub: Option<crate::TrajectoryHub>) -> Self {
+        self.trajectory_hub = hub;
         self
     }
 
@@ -144,24 +161,31 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> AgentEx
                     .next_seq_for(&trace_conv_id, agent_id.as_str())
                     .await
                     .unwrap_or(0);
-                Some(Arc::new(TrajectoryRecorder::new(
+                let mut recorder = TrajectoryRecorder::new(
                     repo.clone(),
                     trace_conv_id,
                     agent_id.as_str().to_string(),
                     Some(parent_agent_id.as_str().to_string()),
                     initial_seq,
-                )))
+                );
+                if let Some(hub) = self.trajectory_hub.as_ref() {
+                    recorder = recorder.with_broadcast(hub.sender());
+                }
+                Some(Arc::new(recorder))
             }
             None => None,
         };
 
         // Execute the request through the ForgeApp, threading the child
-        // recorder + repo so the orchestrator's tool-call recording for the
-        // child hangs off the child's agent id, and so any grandchild
-        // dispatches build their own recorders against the same backend.
+        // recorder + repo + hub so the orchestrator's tool-call recording
+        // for the child hangs off the child's agent id, grandchild
+        // dispatches build their own recorders against the same backend,
+        // and the live-event broadcast fans every event out to subscribers
+        // regardless of how deep the dispatch chain runs.
         let app = crate::ForgeApp::new(self.services.clone())
             .with_trajectory_recorder(child_recorder)
-            .with_trajectory_repo(self.trajectory_repo.clone());
+            .with_trajectory_repo(self.trajectory_repo.clone())
+            .with_trajectory_hub(self.trajectory_hub.clone());
         let mut chat_request = ChatRequest::new(Event::new(task.clone()), conversation.id);
         if let Some(m) = model_override {
             chat_request = chat_request.model_override(m);

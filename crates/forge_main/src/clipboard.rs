@@ -42,6 +42,16 @@ pub struct CapturedImage {
 /// (or contains an empty image), and `Err` only for unexpected failures
 /// (resize/encoding error, IO error). Callers should treat `Ok(None)` as the
 /// normal "no image, fall back to text paste" path.
+///
+/// On Android `arboard` is unavailable (the crate is target-gated to
+/// `cfg(not(target_os = "android"))` in `Cargo.toml`), so this function
+/// is a no-op that always returns `Ok(None)`.
+#[cfg(target_os = "android")]
+pub fn capture_clipboard_image() -> anyhow::Result<Option<CapturedImage>> {
+    Ok(None)
+}
+
+#[cfg(not(target_os = "android"))]
 pub fn capture_clipboard_image() -> anyhow::Result<Option<CapturedImage>> {
     let mut clipboard = match arboard::Clipboard::new() {
         Ok(c) => c,
@@ -205,6 +215,15 @@ fn encode_jpeg(rgb: &[u8], width: u32, height: u32, quality: u8) -> anyhow::Resu
 ///
 /// Returns `None` for any failure path — clipboard unavailable, no text
 /// content, IO error. Used as the fallback when Ctrl+V finds no image.
+///
+/// On Android `arboard` is unavailable (target-gated in `Cargo.toml`),
+/// so this is a no-op that always returns `None`.
+#[cfg(target_os = "android")]
+pub fn capture_clipboard_text() -> Option<String> {
+    None
+}
+
+#[cfg(not(target_os = "android"))]
 pub fn capture_clipboard_text() -> Option<String> {
     arboard::Clipboard::new().ok()?.get_text().ok()
 }

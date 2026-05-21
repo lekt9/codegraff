@@ -130,6 +130,22 @@ impl ReleaseMatrix {
     pub fn entries(&self) -> Vec<MatrixEntry> {
         self.0.clone()
     }
+
+    /// Return only the non-`apple-darwin` entries.
+    ///
+    /// Used by the tag-driven `release.yml` workflow so it can ship
+    /// Linux + Windows binaries without needing the macOS codesign +
+    /// notarization secrets (`CODEDB_LOCAL_APPLE_*`) configured.
+    /// macOS binaries are still produced manually from a developer
+    /// workstation until those secrets are wired up.
+    pub fn non_darwin(self) -> Self {
+        ReleaseMatrix(
+            self.0
+                .into_iter()
+                .filter(|e| !e.target.contains("apple-darwin"))
+                .collect(),
+        )
+    }
 }
 
 impl From<ReleaseMatrix> for Value {

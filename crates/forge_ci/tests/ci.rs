@@ -10,9 +10,15 @@ fn test_release_drafter() {
     workflow::generate_release_drafter_workflow();
 }
 
-// release_publish workflow disabled — codegraff publishes binaries manually
-// to GitHub Releases. The npm/homebrew matrix targeted upstream antinomyhq/*
-// repos that this fork doesn't own, so the entire generator was removed.
+#[test]
+fn test_release_workflow() {
+    workflow::generate_release_workflow();
+}
+
+// release_publish workflow (the npm/homebrew matrix from upstream
+// antinomyhq/*) is still disabled — those targeted repos this fork
+// doesn't own. The tag-driven binary release workflow above replaces
+// the GitHub Releases asset path.
 
 #[test]
 fn test_labels_workflow() {

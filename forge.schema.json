@@ -402,6 +402,25 @@
         "type": "string"
       }
     },
+    "openai_responses_turn_metadata": {
+      "description": "Per-turn observability metadata sent to Codex via the\n`x-codex-turn-metadata` header. Mirrors upstream `openai/codex`'s\noptional per-turn metadata that the chatgpt.com backend persists\nalongside each response for retrospective analysis (e.g. which\nrepo a request came from, which client environment).\n\nEmpty by default so the header isn't on the wire for users who\ndon't opt in. Values are serialized as a single JSON object,\ne.g. `{\"repo\":\"codegraff\",\"environment\":\"production\"}`. Keys and\nvalues are passed through verbatim — keep them short and ASCII\nto avoid header-length surprises.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "openai_responses_attestation_token": {
+      "description": "Client attestation token to send on Codex Responses-API requests via\nthe `x-openai-attestation` header. Mirrors upstream `openai/codex`'s\n`AttestationProvider`. Upstream's design has the IDE host generate\nrotating tokens via JSON-RPC; this fork exposes the simpler\n\"static token\" knob today — set the field to the value returned by\nyour attestation service (typically prefixed `v1.<opaque>`) and we\nwill forward it verbatim. Rotation is the caller's responsibility.\n\nEmpty by default; the header is only on the wire when this is set\nAND the provider is Codex.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "openai_responses_prewarm": {
+      "description": "When `true`, eagerly open the Codex Responses-API WebSocket\nconnection at session startup so the TLS handshake + WS upgrade\nhappens before the user's first message lands. Mirrors upstream\n`openai/codex`'s `preconnect_websocket` (and the lighter half of\n`prewarm_websocket` — we don't yet send the `generate: false`\nstub request that primes a `previous_response_id`).\n\nDefault is `false` because the prewarm is only useful for\ninteractive sessions; scripted / `--prompt` invocations should\nnot pay the eager-connect cost when they may not even use WS at\nall (e.g. providers that fall back to HTTP). Interactive TUIs\ncan opt in with `openai_responses_prewarm = true` in `.forge.toml`.",
+      "type": "boolean",
+      "default": false
+    },
     "generate_titles": {
       "description": "When false, the asynchronous conversation-title generator is disabled.\nTitle generation runs in parallel with the main agent turn and is\nuseful for browsing conversations later in interactive mode, but it\nadds an extra LLM round trip per conversation. Disable it for\nscripted / `--prompt` workflows where conversation titles aren't\nneeded. Defaults to `true` to preserve historical behavior.",
       "type": "boolean",

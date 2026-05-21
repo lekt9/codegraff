@@ -350,6 +350,48 @@ pub struct ForgeConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub openai_responses_beta_features: Vec<String>,
 
+    /// Per-turn observability metadata sent to Codex via the
+    /// `x-codex-turn-metadata` header. Mirrors upstream `openai/codex`'s
+    /// optional per-turn metadata that the chatgpt.com backend persists
+    /// alongside each response for retrospective analysis (e.g. which
+    /// repo a request came from, which client environment).
+    ///
+    /// Empty by default so the header isn't on the wire for users who
+    /// don't opt in. Values are serialized as a single JSON object,
+    /// e.g. `{"repo":"codegraff","environment":"production"}`. Keys and
+    /// values are passed through verbatim — keep them short and ASCII
+    /// to avoid header-length surprises.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub openai_responses_turn_metadata: std::collections::BTreeMap<String, String>,
+
+    /// Client attestation token to send on Codex Responses-API requests via
+    /// the `x-openai-attestation` header. Mirrors upstream `openai/codex`'s
+    /// `AttestationProvider`. Upstream's design has the IDE host generate
+    /// rotating tokens via JSON-RPC; this fork exposes the simpler
+    /// "static token" knob today — set the field to the value returned by
+    /// your attestation service (typically prefixed `v1.<opaque>`) and we
+    /// will forward it verbatim. Rotation is the caller's responsibility.
+    ///
+    /// Empty by default; the header is only on the wire when this is set
+    /// AND the provider is Codex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openai_responses_attestation_token: Option<String>,
+
+    /// When `true`, eagerly open the Codex Responses-API WebSocket
+    /// connection at session startup so the TLS handshake + WS upgrade
+    /// happens before the user's first message lands. Mirrors upstream
+    /// `openai/codex`'s `preconnect_websocket` (and the lighter half of
+    /// `prewarm_websocket` — we don't yet send the `generate: false`
+    /// stub request that primes a `previous_response_id`).
+    ///
+    /// Default is `false` because the prewarm is only useful for
+    /// interactive sessions; scripted / `--prompt` invocations should
+    /// not pay the eager-connect cost when they may not even use WS at
+    /// all (e.g. providers that fall back to HTTP). Interactive TUIs
+    /// can opt in with `openai_responses_prewarm = true` in `.forge.toml`.
+    #[serde(default)]
+    pub openai_responses_prewarm: bool,
+
     /// When false, the asynchronous conversation-title generator is disabled.
     /// Title generation runs in parallel with the main agent turn and is
     /// useful for browsing conversations later in interactive mode, but it

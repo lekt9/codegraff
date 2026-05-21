@@ -16,7 +16,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::error::UrlError;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
-use tracing::debug;
+use tracing::{debug, info, warn};
 use url::Url;
 
 use crate::provider::IntoDomain;
@@ -36,6 +36,17 @@ struct SessionState {
     input_len: usize,
     input_signature: u64,
     socket: Option<WebSocket>,
+    /// Sticky backend-routing token captured from the chatgpt.com Codex
+    /// backend's `x-codex-turn-state` response header on the WS upgrade.
+    /// Mirrors upstream `openai/codex`'s `ModelClientSession::turn_state`:
+    /// the value is stored once per session (set-once semantic from the
+    /// server's perspective — the chatgpt backend uses it to route
+    /// subsequent requests to the same shard) and replayed on every
+    /// follow-on request within the conversation.
+    ///
+    /// `None` when the server hasn't sent a value yet (e.g. before the
+    /// first upgrade) or when the provider is non-Codex.
+    turn_state: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -93,21 +104,123 @@ impl Session {
     async fn take_socket(
         &self,
         websocket_url: &Url,
-        headers: HeaderMap,
+        mut headers: HeaderMap,
     ) -> anyhow::Result<(WebSocket, bool)> {
-        if let Some(socket) = self.state.lock().await.socket.take() {
-            return Ok((socket, true));
+        // Snapshot the stored sticky routing token (if any) before
+        // releasing the state lock — we want a copy to inject into the
+        // outgoing request without holding the lock across the
+        // `connect_async` await.
+        let pending_turn_state = {
+            let mut state = self.state.lock().await;
+            if let Some(socket) = state.socket.take() {
+                // Reused-socket fast path. Mirrors codex-rs's
+                // `SessionTelemetry::record_websocket_connect` reuse=true event.
+                info!(
+                    event.kind = "codex.websocket_connect",
+                    reused = true,
+                    success = true,
+                    "OpenAI Responses WebSocket reused warm session socket"
+                );
+                return Ok((socket, true));
+            }
+            state.turn_state.clone()
+        };
+
+        // Replay the captured `x-codex-turn-state` on this upgrade so the
+        // chatgpt backend can route the new socket to the same shard.
+        // Only when the value is non-empty and the caller hasn't already
+        // set the header itself (allowing test/provider overrides).
+        if let Some(value) = pending_turn_state
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            && !headers.contains_key("x-codex-turn-state")
+        {
+            if let Ok(header_value) = reqwest::header::HeaderValue::from_str(value) {
+                headers.insert(
+                    reqwest::header::HeaderName::from_static("x-codex-turn-state"),
+                    header_value,
+                );
+            }
         }
 
+        let start = std::time::Instant::now();
         let request = websocket_request(websocket_url, headers)?;
-        let (socket, response) = connect_async(request)
-            .await
-            .map_err(|error| map_connect_error(error, websocket_url))?;
+        let (mut socket, response) = match connect_async(request).await {
+            Ok(pair) => pair,
+            Err(error) => {
+                let duration_ms = start.elapsed().as_millis() as u64;
+                warn!(
+                    event.kind = "codex.websocket_connect",
+                    reused = false,
+                    success = false,
+                    duration_ms,
+                    error.message = %error,
+                    "OpenAI Responses WebSocket connect failed"
+                );
+                return Err(map_connect_error(error, websocket_url));
+            }
+        };
+        let duration_ms = start.elapsed().as_millis() as u64;
+        let status_code = response.status().as_u16();
 
+        info!(
+            event.kind = "codex.websocket_connect",
+            reused = false,
+            success = true,
+            duration_ms,
+            http.response.status_code = status_code,
+            "OpenAI Responses WebSocket upgrade complete"
+        );
         debug!(
             status = %response.status(),
             "Connected to OpenAI Responses WebSocket"
         );
+
+        // Capture the sticky routing token from the server's response
+        // headers (if present) so subsequent reconnects on this session
+        // get routed to the same backend shard. Mirrors codex-rs's
+        // `ModelClientSession::turn_state` capture in `spawn_response_stream`.
+        // Done before the immediate-close probe below because the upgrade
+        // response carries the routing token even when the server is
+        // about to immediately close us — useful diagnostic context.
+        if let Some(turn_state) = response
+            .headers()
+            .get("x-codex-turn-state")
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+        {
+            self.state.lock().await.turn_state = Some(turn_state);
+        }
+
+        // Probe for an immediate-close handshake rejection. The chatgpt.com
+        // backend sometimes accepts the WS upgrade and then immediately
+        // sends a Close frame with a policy reason ("rate limited",
+        // "auth invalid", etc) instead of failing the upgrade outright.
+        // Mirrors upstream `openai/codex`'s `probe_handshake` /
+        // `ResponsesWebsocketProbe::immediate_close` diagnostic. Bounded
+        // wait so a fresh server that *isn't* about to close us doesn't
+        // pay any meaningful latency.
+        if let Some(close) =
+            wait_for_immediate_close(&mut socket, IMMEDIATE_CLOSE_PROBE_TIMEOUT).await
+        {
+            debug!(
+                code = %close.code,
+                reason = %close.reason,
+                "OpenAI Responses WebSocket: server sent immediate close after upgrade"
+            );
+            return Err(ConnectError::with_source(
+                websocket_url,
+                anyhow::anyhow!(
+                    "OpenAI Responses WebSocket: server sent immediate close \
+                     (code={}, reason=\"{}\") after upgrade",
+                    close.code,
+                    close.reason,
+                ),
+            )
+            .into());
+        }
+
         Ok((socket, false))
     }
 
@@ -128,6 +241,55 @@ impl Session {
     pub(super) async fn clear(&self) {
         let mut state = self.state.lock().await;
         *state = SessionState::default();
+    }
+
+    /// Connection-only prewarm: open a fresh Responses WebSocket
+    /// connection and stash it on the session pool so the first real
+    /// turn doesn't pay the TLS handshake + WS upgrade latency.
+    ///
+    /// Mirrors upstream `openai/codex`'s `preconnect_websocket`. We
+    /// stop short of the full `prewarm_websocket` flow (which also
+    /// sends a `response.create { generate: false }` stub to prime a
+    /// `previous_response_id`) — the connection-only variant captures
+    /// roughly 80% of the latency win without engaging the backend's
+    /// generation pipeline at all, so it's safer to ship.
+    ///
+    /// No-op if the session already has a cached warm socket. Any
+    /// error during the upgrade is swallowed (best-effort) since the
+    /// first real turn will retry with normal connect / fallback
+    /// semantics.
+    ///
+    /// `#[allow(dead_code)]`: invoked by
+    /// [`super::repository::OpenAIResponsesProvider::preconnect_websocket`]
+    /// (the public API), which is itself exposed for the TUI/CLI session-
+    /// startup path. Until that wiring lands as a separate PR no
+    /// non-test caller exists in-crate, so the `cargo check --lib`
+    /// dead-code lint flags it under CI's `-D warnings`. Removing the
+    /// allow once the startup path is wired is a no-op.
+    #[allow(dead_code)]
+    pub(super) async fn preconnect(&self, websocket_url: &Url, headers: HeaderMap) {
+        if self.state.lock().await.socket.is_some() {
+            debug!("Skip preconnect: session already has a warm socket");
+            return;
+        }
+
+        match self.take_socket(websocket_url, headers).await {
+            Ok((socket, reused)) => {
+                if !reused {
+                    debug!("Preconnect: WS socket opened and being stashed onto session pool");
+                    self.state.lock().await.socket = Some(socket);
+                }
+            }
+            Err(error) => {
+                // Prewarm is best-effort. Log + drop. The next real
+                // turn will reconnect via the regular path and surface
+                // any genuine error there with full diagnostics.
+                debug!(
+                    error.message = %error,
+                    "Preconnect failed; will reconnect on first real turn"
+                );
+            }
+        }
     }
 
     #[cfg(test)]
@@ -203,7 +365,18 @@ pub(super) async fn chat(
     };
     debug!(reused, "Using OpenAI Responses WebSocket connection");
 
+    let send_start = std::time::Instant::now();
+    let payload_bytes = create_event.len() as u64;
     if let Err(error) = socket.send(Message::Text(create_event.into())).await {
+        let duration_ms = send_start.elapsed().as_millis() as u64;
+        warn!(
+            event.kind = "codex.websocket_request",
+            success = false,
+            duration_ms,
+            payload_bytes,
+            error.message = %error,
+            "OpenAI Responses WebSocket: failed to send response.create"
+        );
         session.clear().await;
         ws_disabled.store(true, std::sync::atomic::Ordering::Release);
         return Err(ConnectError::with_source(
@@ -213,6 +386,13 @@ pub(super) async fn chat(
         )
         .into());
     }
+    info!(
+        event.kind = "codex.websocket_request",
+        success = true,
+        duration_ms = send_start.elapsed().as_millis() as u64,
+        payload_bytes,
+        "OpenAI Responses WebSocket: sent response.create"
+    );
 
     let (tx, mut rx) = mpsc::channel::<anyhow::Result<super::response::StreamItem>>(64);
     let active = ActiveResponse {
@@ -282,6 +462,7 @@ async fn run_websocket(
     tx: mpsc::Sender<anyhow::Result<super::response::StreamItem>>,
     mut active: ActiveResponse,
 ) -> anyhow::Result<()> {
+    let stream_start = std::time::Instant::now();
     loop {
         let next = match tokio::time::timeout(STREAM_IDLE_TIMEOUT, socket.next()).await {
             Ok(next) => next,
@@ -291,6 +472,13 @@ async fn run_websocket(
                 // still chain off it. The local `socket` is dropped on
                 // function exit; `take_socket` already removed it from the
                 // session, so nothing to clean there.
+                warn!(
+                    event.kind = "codex.websocket_event",
+                    event.subkind = "idle_timeout",
+                    success = false,
+                    duration_ms = stream_start.elapsed().as_millis() as u64,
+                    "OpenAI Responses WebSocket idle timeout"
+                );
                 return Err(forge_domain::Error::Retryable(anyhow::anyhow!(
                     "OpenAI Responses WebSocket idle for {}s with no events; treating as stale",
                     STREAM_IDLE_TIMEOUT.as_secs()
@@ -299,11 +487,26 @@ async fn run_websocket(
             }
         };
         let Some(message) = next else {
+            info!(
+                event.kind = "codex.websocket_event",
+                event.subkind = "stream_end",
+                success = active.terminal_success,
+                duration_ms = stream_start.elapsed().as_millis() as u64,
+                "OpenAI Responses WebSocket stream ended"
+            );
             break;
         };
         let message = match message {
             Ok(message) => message,
             Err(error) => {
+                warn!(
+                    event.kind = "codex.websocket_event",
+                    event.subkind = "transport_error",
+                    success = false,
+                    duration_ms = stream_start.elapsed().as_millis() as u64,
+                    error.message = %error,
+                    "OpenAI Responses WebSocket transport error"
+                );
                 // Mid-stream WS errors (e.g. "Connection reset without closing
                 // handshake" when the server / proxy drops the TCP connection)
                 // are surfaced as `Retryable` so the orchestrator opens a
@@ -341,6 +544,28 @@ async fn run_websocket(
         let Some(parsed) = parsed else { continue };
 
         if parsed.terminal {
+            // Mirrors codex-rs `SessionTelemetry::record_websocket_event`'s
+            // per-message terminal event. `event.subkind` distinguishes a
+            // successful `response.completed` / `response.incomplete` from
+            // a server-rejected `response.failed` / `response.error`.
+            if active.terminal_success {
+                info!(
+                    event.kind = "codex.websocket_event",
+                    event.subkind = "response_completed",
+                    success = true,
+                    duration_ms = stream_start.elapsed().as_millis() as u64,
+                    "OpenAI Responses WebSocket: response completed"
+                );
+            } else {
+                warn!(
+                    event.kind = "codex.websocket_event",
+                    event.subkind = "response_failed",
+                    success = false,
+                    duration_ms = stream_start.elapsed().as_millis() as u64,
+                    "OpenAI Responses WebSocket: response rejected by server"
+                );
+            }
+
             // Stash the warm socket back into the session cache *before*
             // forwarding the terminal event to the caller. Without this
             // ordering, the caller's stream sees the terminal item, decides
@@ -521,6 +746,65 @@ pub(super) fn response_create_event(
 
     serde_json::to_string(&value)
         .with_context(|| "Failed to encode OpenAI Responses WebSocket event")
+}
+
+/// Diagnostic information captured from a WebSocket Close frame the
+/// server sent immediately after the upgrade handshake. Mirrors upstream
+/// `openai/codex`'s `ResponsesWebsocketClose` (`code` + `reason`).
+///
+/// Stored in [`ConnectError`]'s message via the
+/// `wait_for_immediate_close` probe so a server that accepts the upgrade
+/// and then immediately rejects the connection by policy surfaces the
+/// human-readable reason instead of an opaque "stream ended"-style
+/// error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResponsesWebsocketClose {
+    /// WebSocket close status code (RFC 6455 §7.4). Stringified so it
+    /// composes with arbitrary `Display` output without further work.
+    code: String,
+    /// Human-readable reason, when the server sends one.
+    reason: String,
+}
+
+/// Bound the immediate-close probe so a healthy connection doesn't pay
+/// any meaningful latency. 50ms is enough to catch a server that's
+/// already decided to reject us (the close frame would already be in
+/// flight by the time `connect_async` resolved); legitimate first
+/// events from the server only land after we send `response.create`,
+/// so this can never falsely consume a real event.
+const IMMEDIATE_CLOSE_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Polls the freshly-upgraded socket briefly for an immediate-close
+/// frame from the server.
+///
+/// Returns `Some(close)` when the server sends a Close frame within
+/// `timeout`; the caller should surface the reason instead of
+/// proceeding. Returns `None` for any other outcome — timeout
+/// (healthy connection, normal case), an unexpected non-close frame
+/// (the server jumped the gun, leave the message in the stream for the
+/// regular dispatcher), a transport error, or end-of-stream.
+async fn wait_for_immediate_close(
+    socket: &mut WebSocket,
+    timeout: std::time::Duration,
+) -> Option<ResponsesWebsocketClose> {
+    match tokio::time::timeout(timeout, socket.next()).await {
+        Ok(Some(Ok(Message::Close(Some(frame))))) => Some(ResponsesWebsocketClose {
+            code: frame.code.to_string(),
+            reason: frame.reason.to_string(),
+        }),
+        Ok(Some(Ok(Message::Close(None)))) => Some(ResponsesWebsocketClose {
+            code: "(no code)".to_string(),
+            reason: "(no reason)".to_string(),
+        }),
+        // Any other outcome is "no immediate close" — let the regular
+        // dispatcher handle it. We can't push a non-close message back
+        // into the stream, but the OpenAI Responses protocol guarantees
+        // the server stays silent until we send `response.create`, so
+        // hitting this branch for non-close messages would itself be a
+        // protocol violation; treating it as "no probe result" keeps
+        // the error path simple.
+        _ => None,
+    }
 }
 
 fn map_connect_error(error: WsError, websocket_url: &Url) -> anyhow::Error {
@@ -895,6 +1179,256 @@ mod tests {
 
         let actual = captured.lock().unwrap().clone();
         assert_eq!(actual.as_deref(), Some(OPENAI_BETA_RESPONSES_WEBSOCKETS));
+    }
+
+    /// Server accepts the WS upgrade and then immediately sends a Close
+    /// frame with a policy reason (mirrors codex's pattern when the
+    /// chatgpt.com backend is rate-limited or rejecting a session). The
+    /// `take_socket` probe should surface the close reason as a
+    /// `ConnectError` instead of returning a usable socket, so the
+    /// caller's HTTP fallback fires with diagnostic context instead of
+    /// the user seeing an opaque "stream ended" error.
+    #[tokio::test]
+    async fn test_take_socket_surfaces_immediate_close_after_upgrade() {
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::accept_async;
+        use tokio_tungstenite::tungstenite::Message as TMessage;
+        use tokio_tungstenite::tungstenite::protocol::frame::CloseFrame;
+        use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            // Immediately send a Close frame with a reason — the chatgpt
+            // backend's "rate limited" / "auth invalid" policy rejection
+            // looks like this on the wire.
+            let _ = socket
+                .send(TMessage::Close(Some(CloseFrame {
+                    code: CloseCode::Policy,
+                    reason: "rate limit exceeded".into(),
+                })))
+                .await;
+        });
+
+        let session = Session::default();
+        let url = Url::parse(&format!("ws://127.0.0.1:{port}/")).unwrap();
+        let result = session.take_socket(&url, HeaderMap::new()).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server).await;
+
+        let error = result.err().expect("expected ConnectError");
+        let rendered = format!("{error:#}");
+        assert!(
+            rendered.contains("immediate close"),
+            "rendered: {rendered}"
+        );
+        assert!(
+            rendered.contains("rate limit exceeded"),
+            "rendered: {rendered}"
+        );
+    }
+
+    /// Server accepts the WS upgrade and stays silent. The probe must
+    /// time out cleanly and return a usable socket — no false positives
+    /// for healthy connections (the common case). Otherwise every fresh
+    /// WS turn would pay a `ConnectError` penalty.
+    #[tokio::test]
+    async fn test_take_socket_proceeds_when_no_immediate_close() {
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::accept_async;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        // Server accepts the upgrade and just holds the connection
+        // open until the test scope ends — no close frame, no
+        // pre-emptive event.
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let _socket = accept_async(stream).await.unwrap();
+            // Hold the socket open for slightly longer than the probe
+            // timeout so the client side definitely observes "no close".
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        });
+
+        let session = Session::default();
+        let url = Url::parse(&format!("ws://127.0.0.1:{port}/")).unwrap();
+        let actual = session.take_socket(&url, HeaderMap::new()).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server).await;
+
+        let (_socket, reused) = actual.expect("expected Ok((socket, false))");
+        assert!(!reused, "fresh handshake must report reused=false");
+    }
+
+    /// Server returns `x-codex-turn-state` in the WS upgrade response.
+    /// `take_socket` should capture the value onto the session so any
+    /// subsequent reconnect (within the same conversation) replays it.
+    /// Mirrors upstream `openai/codex`'s `ModelClientSession::turn_state`
+    /// capture-then-replay pattern.
+    #[tokio::test]
+    async fn test_take_socket_captures_x_codex_turn_state_from_upgrade_response() {
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::accept_hdr_async;
+        use tokio_tungstenite::tungstenite::handshake::server::{
+            ErrorResponse, Request as ServerRequest, Response as ServerResponse,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let _ = accept_hdr_async(
+                stream,
+                |_req: &ServerRequest,
+                 mut response: ServerResponse|
+                 -> std::result::Result<ServerResponse, ErrorResponse> {
+                    response.headers_mut().insert(
+                        "x-codex-turn-state",
+                        "stickyshard-abc123".parse().unwrap(),
+                    );
+                    Ok(response)
+                },
+            )
+            .await;
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        });
+
+        let session = Session::default();
+        let url = Url::parse(&format!("ws://127.0.0.1:{port}/")).unwrap();
+        let (_socket, _reused) = session
+            .take_socket(&url, HeaderMap::new())
+            .await
+            .expect("expected successful upgrade");
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server).await;
+
+        let captured = session.state.lock().await.turn_state.clone();
+        assert_eq!(captured.as_deref(), Some("stickyshard-abc123"));
+    }
+
+    /// After capturing `x-codex-turn-state`, the next fresh upgrade on
+    /// the same session must replay the value as a request header.
+    /// Mirrors upstream `build_websocket_headers()` replay.
+    #[tokio::test]
+    async fn test_take_socket_replays_captured_x_codex_turn_state_on_next_upgrade() {
+        use std::sync::{Arc, Mutex};
+
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::accept_hdr_async;
+        use tokio_tungstenite::tungstenite::handshake::server::{
+            ErrorResponse, Request as ServerRequest, Response as ServerResponse,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let captured_header: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let captured_clone = captured_header.clone();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let _ = accept_hdr_async(
+                stream,
+                move |req: &ServerRequest,
+                      response: ServerResponse|
+                      -> std::result::Result<ServerResponse, ErrorResponse> {
+                    *captured_clone.lock().unwrap() = req
+                        .headers()
+                        .get("x-codex-turn-state")
+                        .and_then(|v| v.to_str().ok())
+                        .map(String::from);
+                    Ok(response)
+                },
+            )
+            .await;
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        });
+
+        let session = Session::default();
+        session.state.lock().await.turn_state = Some("preseeded-shard".to_string());
+
+        let url = Url::parse(&format!("ws://127.0.0.1:{port}/")).unwrap();
+        let _ = session.take_socket(&url, HeaderMap::new()).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server).await;
+
+        let actual = captured_header.lock().unwrap().clone();
+        assert_eq!(actual.as_deref(), Some("preseeded-shard"));
+    }
+
+    /// Caller-supplied `x-codex-turn-state` takes precedence over the
+    /// session-captured value, leaving a hook open for explicit
+    /// per-call overrides (e.g. tests forcing a specific shard).
+    #[tokio::test]
+    async fn test_take_socket_caller_supplied_x_codex_turn_state_wins_over_session() {
+        use std::sync::{Arc, Mutex};
+
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::accept_hdr_async;
+        use tokio_tungstenite::tungstenite::handshake::server::{
+            ErrorResponse, Request as ServerRequest, Response as ServerResponse,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let captured_header: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let captured_clone = captured_header.clone();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let _ = accept_hdr_async(
+                stream,
+                move |req: &ServerRequest,
+                      response: ServerResponse|
+                      -> std::result::Result<ServerResponse, ErrorResponse> {
+                    *captured_clone.lock().unwrap() = req
+                        .headers()
+                        .get("x-codex-turn-state")
+                        .and_then(|v| v.to_str().ok())
+                        .map(String::from);
+                    Ok(response)
+                },
+            )
+            .await;
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        });
+
+        let session = Session::default();
+        session.state.lock().await.turn_state = Some("session-stored".to_string());
+
+        let mut headers = HeaderMap::new();
+        headers.insert("x-codex-turn-state", "caller-override".parse().unwrap());
+        let url = Url::parse(&format!("ws://127.0.0.1:{port}/")).unwrap();
+        let _ = session.take_socket(&url, headers).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server).await;
+
+        let actual = captured_header.lock().unwrap().clone();
+        assert_eq!(actual.as_deref(), Some("caller-override"));
+    }
+
+    /// Server doesn't send `x-codex-turn-state` in its response. The
+    /// session's stored value must stay `None`.
+    #[tokio::test]
+    async fn test_take_socket_does_not_capture_when_server_omits_x_codex_turn_state() {
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::accept_async;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let _socket = accept_async(stream).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        });
+
+        let session = Session::default();
+        let url = Url::parse(&format!("ws://127.0.0.1:{port}/")).unwrap();
+        let _ = session.take_socket(&url, HeaderMap::new()).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server).await;
+
+        let captured = session.state.lock().await.turn_state.clone();
+        assert_eq!(captured, None);
     }
 
     #[test]

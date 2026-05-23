@@ -1696,12 +1696,10 @@ mod tests {
                 .reasoning_details
                 .as_ref()
                 .and_then(|details| details.first())
+                && let Some(detail) = parts.first()
+                && let Some(id) = detail.id.as_deref()
             {
-                if let Some(detail) = parts.first() {
-                    if let Some(id) = detail.id.as_deref() {
-                        ids.push(id.to_string());
-                    }
-                }
+                ids.push(id.to_string());
             }
         }
 

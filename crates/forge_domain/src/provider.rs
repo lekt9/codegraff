@@ -72,6 +72,8 @@ impl ProviderId {
     pub const OPENCODE_ZEN: ProviderId = ProviderId(Cow::Borrowed("opencode_zen"));
     pub const OPENCODE_GO: ProviderId = ProviderId(Cow::Borrowed("opencode_go"));
     pub const FIREWORKS_AI: ProviderId = ProviderId(Cow::Borrowed("fireworks-ai"));
+    pub const FIREWORKS_AI_FIREPASS: ProviderId =
+        ProviderId(Cow::Borrowed("fireworks-ai-firepass"));
     pub const NOVITA: ProviderId = ProviderId(Cow::Borrowed("novita"));
     pub const VIVGRID: ProviderId = ProviderId(Cow::Borrowed("vivgrid"));
     pub const GOOGLE_AI_STUDIO: ProviderId = ProviderId(Cow::Borrowed("google_ai_studio"));
@@ -111,6 +113,7 @@ impl ProviderId {
             ProviderId::OPENCODE_ZEN,
             ProviderId::OPENCODE_GO,
             ProviderId::FIREWORKS_AI,
+            ProviderId::FIREWORKS_AI_FIREPASS,
             ProviderId::NOVITA,
             ProviderId::VIVGRID,
             ProviderId::GOOGLE_AI_STUDIO,
@@ -144,6 +147,7 @@ impl ProviderId {
             "opencode_zen" => "OpenCode Zen".to_string(),
             "opencode_go" => "OpenCode Go".to_string(),
             "fireworks-ai" => "FireworksAI".to_string(),
+            "fireworks-ai-firepass" => "FireworksAIFirepass".to_string(),
             "forge" => "Graff".to_string(),
             "novita" => "Novita".to_string(),
             "vivgrid" => "Vivgrid".to_string(),
@@ -196,6 +200,7 @@ impl std::str::FromStr for ProviderId {
             "codex" => ProviderId::CODEX,
             "opencode_go" => ProviderId::OPENCODE_GO,
             "fireworks-ai" => ProviderId::FIREWORKS_AI,
+            "fireworks-ai-firepass" => ProviderId::FIREWORKS_AI_FIREPASS,
             "novita" => ProviderId::NOVITA,
             "vertex_ai_anthropic" => ProviderId::VERTEX_AI_ANTHROPIC,
             "bedrock" => ProviderId::BEDROCK,
@@ -577,6 +582,10 @@ mod tests {
         assert_eq!(ProviderId::IO_INTELLIGENCE.to_string(), "IOIntelligence");
         assert_eq!(ProviderId::CODEX.to_string(), "Codex");
         assert_eq!(ProviderId::FIREWORKS_AI.to_string(), "FireworksAI");
+        assert_eq!(
+            ProviderId::FIREWORKS_AI_FIREPASS.to_string(),
+            "FireworksAIFirepass"
+        );
         assert_eq!(ProviderId::VIVGRID.to_string(), "Vivgrid");
         assert_eq!(ProviderId::OPENCODE_ZEN.to_string(), "OpenCode Zen");
         assert_eq!(ProviderId::OPENCODE_GO.to_string(), "OpenCode Go");
@@ -595,6 +604,13 @@ mod tests {
     fn test_fireworks_ai_from_str() {
         let actual = ProviderId::from_str("fireworks-ai").unwrap();
         let expected = ProviderId::FIREWORKS_AI;
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_fireworks_ai_firepass_from_str() {
+        let actual = ProviderId::from_str("fireworks-ai-firepass").unwrap();
+        let expected = ProviderId::FIREWORKS_AI_FIREPASS;
         assert_eq!(actual, expected);
     }
 
@@ -618,6 +634,7 @@ mod tests {
         assert!(built_in.contains(&ProviderId::CODEX));
         assert!(built_in.contains(&ProviderId::OPENAI_RESPONSES_COMPATIBLE));
         assert!(built_in.contains(&ProviderId::FIREWORKS_AI));
+        assert!(built_in.contains(&ProviderId::FIREWORKS_AI_FIREPASS));
         assert!(built_in.contains(&ProviderId::VIVGRID));
         assert!(built_in.contains(&ProviderId::OPENCODE_GO));
         assert!(built_in.contains(&ProviderId::GOOGLE_AI_STUDIO));

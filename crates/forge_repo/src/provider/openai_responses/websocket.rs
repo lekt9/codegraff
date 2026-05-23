@@ -134,13 +134,12 @@ impl Session {
             .as_deref()
             .filter(|v| !v.is_empty())
             && !headers.contains_key("x-codex-turn-state")
+            && let Ok(header_value) = reqwest::header::HeaderValue::from_str(value)
         {
-            if let Ok(header_value) = reqwest::header::HeaderValue::from_str(value) {
-                headers.insert(
-                    reqwest::header::HeaderName::from_static("x-codex-turn-state"),
-                    header_value,
-                );
-            }
+            headers.insert(
+                reqwest::header::HeaderName::from_static("x-codex-turn-state"),
+                header_value,
+            );
         }
 
         let start = std::time::Instant::now();
@@ -336,6 +335,37 @@ impl ConnectError {
     }
 }
 
+/// Arguments required to stream a Responses API request over WebSocket.
+pub(super) struct ChatRequest {
+    responses_url: Url,
+    headers: HeaderMap,
+    request: oai::CreateResponse,
+    client_metadata: Option<std::collections::HashMap<String, String>>,
+    full_input_len: usize,
+    input_signature: u64,
+}
+
+impl ChatRequest {
+    /// Creates WebSocket chat request arguments from an HTTP Responses request.
+    pub(super) fn new(
+        responses_url: Url,
+        headers: HeaderMap,
+        request: oai::CreateResponse,
+        client_metadata: Option<std::collections::HashMap<String, String>>,
+        full_input_len: usize,
+        input_signature: u64,
+    ) -> Self {
+        Self {
+            responses_url,
+            headers,
+            request,
+            client_metadata,
+            full_input_len,
+            input_signature,
+        }
+    }
+}
+
 /// Streams a Responses API request over a WebSocket connection.
 ///
 /// On success returns a stream of domain `ChatCompletionMessage`s emitted via
@@ -345,15 +375,18 @@ impl ConnectError {
 /// `disable_websockets` AtomicBool, which is sticky for the rest of the
 /// session once tripped.
 pub(super) async fn chat(
-    responses_url: Url,
-    headers: HeaderMap,
-    request: oai::CreateResponse,
-    client_metadata: Option<std::collections::HashMap<String, String>>,
+    chat_request: ChatRequest,
     session: Session,
-    full_input_len: usize,
-    input_signature: u64,
     ws_disabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> ResultStream<ChatCompletionMessage, anyhow::Error> {
+    let ChatRequest {
+        responses_url,
+        headers,
+        request,
+        client_metadata,
+        full_input_len,
+        input_signature,
+    } = chat_request;
     let websocket_url = websocket_url_from_responses_url(&responses_url)?;
     let create_event = response_create_event(&request, client_metadata.as_ref())?;
     let (mut socket, reused) = match session.take_socket(&websocket_url, headers).await {
@@ -1218,7 +1251,7 @@ mod tests {
         let result = session.take_socket(&url, HeaderMap::new()).await;
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server).await;
 
-        let error = result.err().expect("expected ConnectError");
+        let error = result.expect_err("expected ConnectError");
         let rendered = format!("{error:#}");
         assert!(
             rendered.contains("immediate close"),

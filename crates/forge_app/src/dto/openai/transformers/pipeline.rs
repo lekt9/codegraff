@@ -71,12 +71,15 @@ impl Transformer for ProviderPipeline<'_> {
 
         let reasoning_content = ReasoningContent.when(move |request: &Request| {
             provider.id == ProviderId::FIREWORKS_AI
+                || provider.id == ProviderId::FIREWORKS_AI_FIREPASS
                 || is_deepseek_compatible(provider, request)
                 || when_model("kimi")(request)
+                || is_xiaomi_mimo_provider(provider)
         });
 
-        let default_reasoning_content = DefaultReasoningContent
-            .when(move |request: &Request| is_deepseek_compatible(provider, request));
+        let default_reasoning_content = DefaultReasoningContent.when(move |request: &Request| {
+            is_deepseek_compatible(provider, request) || is_xiaomi_mimo_provider(provider)
+        });
 
         let cerebras_compat = MakeCerebrasCompat.when(move |_| provider.id == ProviderId::CEREBRAS);
 
@@ -92,6 +95,7 @@ impl Transformer for ProviderPipeline<'_> {
             .pipe(EnforceStrictResponseFormatSchema)
             .when(move |_| {
                 provider.id == ProviderId::FIREWORKS_AI
+                    || provider.id == ProviderId::FIREWORKS_AI_FIREPASS
                     || provider.id == ProviderId::OPENCODE_ZEN
                     || provider.id == ProviderId::OPENCODE_GO
                     || provider.id == ProviderId::XAI
@@ -125,6 +129,10 @@ fn is_zai_provider(provider: &Provider<Url>) -> bool {
 /// a flat reasoning_content field.
 fn is_deepseek_provider(provider: &Provider<Url>) -> bool {
     provider.id.as_ref() == "deepseek"
+}
+
+fn is_xiaomi_mimo_provider(provider: &Provider<Url>) -> bool {
+    provider.id == ProviderId::XIAOMI_MIMO
 }
 
 /// Checks if a request should use DeepSeek-style reasoning replay.
@@ -334,6 +342,34 @@ mod tests {
             auth_methods: vec![forge_domain::AuthMethod::ApiKey],
             url_params: vec![],
             credential: make_credential(ProviderId::FIREWORKS_AI, key),
+            custom_headers: None,
+            models: Some(ModelSource::Hardcoded(vec![])),
+        }
+    }
+
+    fn fireworks_ai_firepass(key: &str) -> Provider<Url> {
+        Provider {
+            id: ProviderId::FIREWORKS_AI_FIREPASS,
+            provider_type: Default::default(),
+            response: Some(ProviderResponse::OpenAI),
+            url: Url::parse("https://api.fireworks.ai/inference/v1/chat/completions").unwrap(),
+            auth_methods: vec![forge_domain::AuthMethod::ApiKey],
+            url_params: vec![],
+            credential: make_credential(ProviderId::FIREWORKS_AI_FIREPASS, key),
+            custom_headers: None,
+            models: Some(ModelSource::Hardcoded(vec![])),
+        }
+    }
+
+    fn xiaomi_mimo(key: &str) -> Provider<Url> {
+        Provider {
+            id: ProviderId::XIAOMI_MIMO,
+            provider_type: Default::default(),
+            response: Some(ProviderResponse::OpenAI),
+            url: Url::parse("https://token-plan-sgp.xiaomimimo.com/v1/chat/completions").unwrap(),
+            auth_methods: vec![forge_domain::AuthMethod::ApiKey],
+            url_params: vec![],
+            credential: make_credential(ProviderId::XIAOMI_MIMO, key),
             custom_headers: None,
             models: Some(ModelSource::Hardcoded(vec![])),
         }
@@ -888,6 +924,93 @@ mod tests {
         let message = actual.messages.unwrap().into_iter().next().unwrap();
         assert_eq!(message.reasoning_content, Some("thinking...".to_string()));
         assert!(message.reasoning_details.is_none());
+    }
+
+    #[test]
+    fn test_fireworks_ai_firepass_provider_converts_reasoning_details_to_reasoning_content() {
+        let provider = fireworks_ai_firepass("fireworks-ai-firepass");
+        let fixture = Request::default().messages(vec![crate::dto::openai::Message {
+            role: crate::dto::openai::Role::Assistant,
+            content: Some(crate::dto::openai::MessageContent::Text("test".to_string())),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            reasoning_details: Some(vec![crate::dto::openai::ReasoningDetail {
+                r#type: "reasoning.text".to_string(),
+                text: Some("thinking...".to_string()),
+                signature: None,
+                data: None,
+                id: None,
+                format: None,
+                index: None,
+            }]),
+            reasoning_text: None,
+            reasoning_opaque: None,
+            reasoning_content: None,
+            extra_content: None,
+        }]);
+
+        let mut pipeline = ProviderPipeline::new(&provider);
+        let actual = pipeline.transform(fixture);
+
+        let message = actual.messages.unwrap().into_iter().next().unwrap();
+        assert_eq!(message.reasoning_content, Some("thinking...".to_string()));
+        assert!(message.reasoning_details.is_none());
+    }
+
+    #[test]
+    fn test_xiaomi_mimo_provider_converts_reasoning_details_to_reasoning_content() {
+        let provider = xiaomi_mimo("xiaomi-mimo");
+        let fixture = Request::default().messages(vec![crate::dto::openai::Message {
+            role: crate::dto::openai::Role::Assistant,
+            content: Some(crate::dto::openai::MessageContent::Text("test".to_string())),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            reasoning_details: Some(vec![crate::dto::openai::ReasoningDetail {
+                r#type: "reasoning.text".to_string(),
+                text: Some("thinking...".to_string()),
+                signature: None,
+                data: None,
+                id: None,
+                format: None,
+                index: None,
+            }]),
+            reasoning_text: None,
+            reasoning_opaque: None,
+            reasoning_content: None,
+            extra_content: None,
+        }]);
+
+        let mut pipeline = ProviderPipeline::new(&provider);
+        let actual = pipeline.transform(fixture);
+
+        let message = actual.messages.unwrap().into_iter().next().unwrap();
+        assert_eq!(message.reasoning_content, Some("thinking...".to_string()));
+        assert!(message.reasoning_details.is_none());
+    }
+
+    #[test]
+    fn test_xiaomi_mimo_provider_falls_back_to_empty_reasoning_content_when_none() {
+        let provider = xiaomi_mimo("xiaomi-mimo");
+        let fixture = Request::default().messages(vec![crate::dto::openai::Message {
+            role: crate::dto::openai::Role::Assistant,
+            content: Some(crate::dto::openai::MessageContent::Text("test".to_string())),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            reasoning_details: None,
+            reasoning_text: None,
+            reasoning_opaque: None,
+            reasoning_content: None,
+            extra_content: None,
+        }]);
+
+        let mut pipeline = ProviderPipeline::new(&provider);
+        let actual = pipeline.transform(fixture);
+
+        let message = actual.messages.unwrap().into_iter().next().unwrap();
+        assert_eq!(message.reasoning_content, Some(String::new()));
     }
 
     #[test]

@@ -378,14 +378,17 @@ impl<T: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig>>
             serialize_request_with_codex_metadata(&request, client_metadata.as_ref())?;
 
         if let Some((session, ws_request, total_items, signature)) = websocket_request {
-            match super::websocket::chat(
+            let ws_chat_request = super::websocket::ChatRequest::new(
                 self.responses_url.clone(),
                 headers.clone(),
                 ws_request,
                 client_metadata.clone(),
-                session.clone(),
                 total_items,
                 signature,
+            );
+            match super::websocket::chat(
+                ws_chat_request,
+                session.clone(),
                 self.ws_disabled.clone(),
             )
             .await
@@ -2861,9 +2864,11 @@ mod tests {
     #[test]
     fn test_serialize_request_with_codex_metadata_injects_field_when_provided()
     -> anyhow::Result<()> {
-        let mut request = oai::CreateResponse::default();
-        request.model = Some("gpt-5".to_string());
-        request.input = oai::InputParam::Text("hi".to_string());
+        let request = oai::CreateResponse {
+            model: Some("gpt-5".to_string()),
+            input: oai::InputParam::Text("hi".to_string()),
+            ..Default::default()
+        };
 
         let mut metadata = HashMap::new();
         metadata.insert(
@@ -2890,9 +2895,11 @@ mod tests {
 
     #[test]
     fn test_serialize_request_with_codex_metadata_omits_field_when_none() -> anyhow::Result<()> {
-        let mut request = oai::CreateResponse::default();
-        request.model = Some("gpt-5".to_string());
-        request.input = oai::InputParam::Text("hi".to_string());
+        let request = oai::CreateResponse {
+            model: Some("gpt-5".to_string()),
+            input: oai::InputParam::Text("hi".to_string()),
+            ..Default::default()
+        };
 
         let bytes = serialize_request_with_codex_metadata(&request, None)?;
         let value: serde_json::Value = serde_json::from_slice(&bytes)?;
@@ -3462,7 +3469,7 @@ mod tests {
             .create_async()
             .await;
 
-        let success_events = vec![
+        let success_events = [
             "event: response.output_text.delta".to_string(),
             format!(
                 "data: {}",

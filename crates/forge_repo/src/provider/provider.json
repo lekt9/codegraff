@@ -3543,6 +3543,26 @@
     ]
   },
   {
+    "id": "fireworks-ai-firepass",
+    "api_key_vars": "FIREWORKS_AI_FIREPASS_API_KEY",
+    "url_param_vars": [],
+    "response_type": "OpenAI",
+    "url": "https://api.fireworks.ai/inference/v1/chat/completions",
+    "auth_methods": ["api_key"],
+    "models": [
+      {
+        "id": "accounts/fireworks/routers/kimi-k2p6-turbo",
+        "name": "Kimi K2.6 Turbo (Firepass)",
+        "description": "Kimi K2.6 Turbo model routed through Fireworks Firepass",
+        "context_length": 262144,
+        "tools_supported": true,
+        "supports_parallel_tool_calls": true,
+        "supports_reasoning": true,
+        "input_modalities": ["text", "image"]
+      }
+    ]
+  },
+  {
     "id": "modal",
     "api_key_vars": "MODAL_API_KEY",
     "url_param_vars": [],

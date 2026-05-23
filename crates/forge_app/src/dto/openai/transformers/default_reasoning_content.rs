@@ -4,9 +4,9 @@ use crate::dto::openai::Request;
 
 /// Transformer that ensures every message has a `reasoning_content` field set.
 ///
-/// DeepSeek requires the `reasoning_content` field to be present on assistant
-/// messages even when there is no reasoning text. When the field is `None` this
-/// transformer falls back to an empty string.
+/// Some OpenAI-compatible providers require the `reasoning_content` field to be
+/// present on assistant messages even when there is no reasoning text. When the
+/// field is `None` this transformer falls back to an empty string.
 pub struct DefaultReasoningContent;
 
 impl Transformer for DefaultReasoningContent {

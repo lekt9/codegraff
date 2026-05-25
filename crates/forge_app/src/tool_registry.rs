@@ -168,6 +168,45 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ToolReg
                 return Ok(ToolOutput::from(outputs.into_iter()));
             }
 
+            // Meta-tool: tools_list - returns all available tool names with descriptions
+            if let ToolCatalog::ToolsList(_) = &tool_input {
+                let definitions = self.list().await?;
+                let tools_json: Vec<serde_json::Value> = definitions
+                    .iter()
+                    .map(|d| {
+                        serde_json::json!({
+                            "name": d.name.as_str(),
+                            "description": d.description,
+                        })
+                    })
+                    .collect();
+                let output = serde_json::to_string_pretty(&tools_json)?;
+                return Ok(ToolOutput::text(output));
+            }
+
+            // Meta-tool: tools_info - returns full definition of a specific tool
+            if let ToolCatalog::ToolsInfo(input) = &tool_input {
+                let definitions = self.list().await?;
+                let def = definitions
+                    .into_iter()
+                    .find(|d| d.name.as_str() == input.tool_name)
+                    .ok_or_else(|| Error::NotFound(ToolName::new(&input.tool_name)))?;
+                let output = serde_json::to_string_pretty(&def)?;
+                return Ok(ToolOutput::text(output));
+            }
+
+            // Meta-tool: call_tool - routes to an actual tool by name
+            if let ToolCatalog::CallTool(input) = &tool_input {
+                let tool_name = ToolName::new(&input.tool_name);
+                let tool_call = ToolCallFull {
+                    name: tool_name,
+                    arguments: forge_domain::ToolCallArguments::from(input.arguments.clone()),
+                    call_id: None,
+                    thought_signature: None,
+                };
+                return Box::pin(self.call_inner(agent, tool_call, context)).await;
+            }
+
             let env = self.services.get_environment();
             if let Some(content) = tool_input.to_content(&env) {
                 context.send(content).await?;
@@ -394,11 +433,24 @@ impl<S> ToolRegistry<S> {
             .collect::<Vec<_>>()
     }
 
+    /// Returns true if the tool name is a meta-tool (tools_list, tools_info, call_tool).
+    /// Meta-tools are always available regardless of agent tool configuration.
+    fn is_meta_tool(tool_name: &ToolName) -> bool {
+        let name = tool_name.as_str().trim().to_lowercase();
+        matches!(name.as_str(), "tools_list" | "tools_info" | "call_tool")
+    }
+
     /// Validates if a tool is supported by both the agent and the system.
     ///
     /// # Validation Process
-    /// Verifies the tool is supported by the agent specified in the context
+    /// Verifies the tool is supported by the agent specified in the context.
+    /// Meta-tools (tools_list, tools_info, call_tool) are always allowed.
     fn validate_tool_call(agent: &Agent, tool_name: &ToolName) -> Result<(), Error> {
+        // Meta-tools are always allowed regardless of agent configuration
+        if Self::is_meta_tool(tool_name) {
+            return Ok(());
+        }
+
         // Check if tool matches any pattern (supports globs like "mcp_*")
         let matches = ToolResolver::is_allowed(agent, tool_name);
         if !matches {
@@ -689,6 +741,42 @@ mod tests {
         let actual = ToolRegistry::<()>::validate_tool_call(&fixture, &ToolName::new("read"));
 
         assert!(actual.is_err());
+    }
+
+    #[test]
+    fn test_meta_tools_bypass_validate_tool_call() {
+        // Meta-tools should bypass tool validation even when the agent has no tools
+        let fixture = Agent::new(
+            AgentId::new("test_agent"),
+            ProviderId::ANTHROPIC,
+            ModelId::new("claude-3-5-sonnet-20241022"),
+        );
+
+        assert!(ToolRegistry::<()>::validate_tool_call(&fixture, &ToolName::new("tools_list")).is_ok());
+        assert!(ToolRegistry::<()>::validate_tool_call(&fixture, &ToolName::new("tools_info")).is_ok());
+        assert!(ToolRegistry::<()>::validate_tool_call(&fixture, &ToolName::new("call_tool")).is_ok());
+
+        // Regular tool should still fail
+        assert!(ToolRegistry::<()>::validate_tool_call(&fixture, &ToolName::new("read")).is_err());
+    }
+
+    #[test]
+    fn test_is_meta_tool_detects_all_meta_tools() {
+        assert!(ToolRegistry::<()>::is_meta_tool(&ToolName::new("tools_list")));
+        assert!(ToolRegistry::<()>::is_meta_tool(&ToolName::new("tools_info")));
+        assert!(ToolRegistry::<()>::is_meta_tool(&ToolName::new("call_tool")));
+
+        // Non-meta tools should not be detected
+        assert!(!ToolRegistry::<()>::is_meta_tool(&ToolName::new("read")));
+        assert!(!ToolRegistry::<()>::is_meta_tool(&ToolName::new("write")));
+        assert!(!ToolRegistry::<()>::is_meta_tool(&ToolName::new("shell")));
+    }
+
+    #[test]
+    fn test_meta_tools_case_insensitive() {
+        assert!(ToolRegistry::<()>::is_meta_tool(&ToolName::new("TOOLS_LIST")));
+        assert!(ToolRegistry::<()>::is_meta_tool(&ToolName::new("Tools_Info")));
+        assert!(ToolRegistry::<()>::is_meta_tool(&ToolName::new("Call_Tool")));
     }
 
     #[test]

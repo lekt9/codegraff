@@ -195,6 +195,7 @@ pub enum SummaryTool {
     Mcp { name: String },
     TodoWrite { changes: Vec<TodoChange> },
     TodoRead,
+    MetaTools { action: String },
 }
 
 /// The kind of change applied to a todo item
@@ -407,6 +408,15 @@ fn extract_tool_info(call: &ToolCallFull, current_todos: &[Todo]) -> Option<Summ
             }
             ToolCatalog::TodoRead(_) => Some(SummaryTool::TodoRead),
             ToolCatalog::Task(input) => Some(SummaryTool::Task { agent_id: input.agent_id }),
+            ToolCatalog::ToolsList(_) => Some(SummaryTool::MetaTools {
+                action: "list".to_string(),
+            }),
+            ToolCatalog::ToolsInfo(input) => Some(SummaryTool::MetaTools {
+                action: format!("info: {}", input.tool_name),
+            }),
+            ToolCatalog::CallTool(input) => Some(SummaryTool::MetaTools {
+                action: format!("call: {}", input.tool_name),
+            }),
         };
     }
 

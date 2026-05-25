@@ -1,15 +1,20 @@
-use forge_domain::{Agent, Conversation, ToolDefinition};
+use forge_domain::{Agent, Conversation, ToolCatalog, ToolDefinition};
 
 /// Applies tunable parameters from agent to conversation context
+///
+/// Instead of sending ALL tool definitions (with their full JSON schemas) to
+/// the LLM provider — which burns significant tokens — we send only the three
+/// meta-tool definitions (`tools_list`, `tools_info`, `call_tool`). The LLM
+/// uses these meta-tools to discover, inspect, and invoke the actual tools
+/// dynamically.
 #[derive(Debug, Clone)]
 pub struct ApplyTunableParameters {
     agent: Agent,
-    tool_definitions: Vec<ToolDefinition>,
 }
 
 impl ApplyTunableParameters {
-    pub const fn new(agent: Agent, tool_definitions: Vec<ToolDefinition>) -> Self {
-        Self { agent, tool_definitions }
+    pub fn new(agent: Agent, _tool_definitions: Vec<ToolDefinition>) -> Self {
+        Self { agent }
     }
 
     pub fn apply(self, mut conversation: Conversation) -> Conversation {
@@ -37,19 +42,23 @@ impl ApplyTunableParameters {
             ctx = ctx.verbosity(verbosity);
         }
 
-        conversation.context(ctx.tools(self.tool_definitions))
+        // Send only meta-tool definitions to the provider instead of all tool definitions.
+        // Meta-tools (tools_list, tools_info, call_tool) allow the LLM to dynamically
+        // discover, inspect, and invoke the actual tools, saving significant tokens
+        // that would otherwise be spent on full tool JSON schemas.
+        conversation.context(ctx.tools(ToolCatalog::meta_tool_definitions()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use forge_domain::{
-        AgentId, Context, ConversationId, MaxTokens, ModelId, ProviderId, ReasoningConfig,
-        Temperature, ToolDefinition, TopK, TopP, Verbosity,
+        Agent, AgentId, Context, Conversation, ConversationId, MaxTokens, ModelId, ProviderId,
+        ReasoningConfig, Temperature, ToolDefinition, ToolName, TopK, TopP, Verbosity,
     };
     use pretty_assertions::assert_eq;
 
-    use super::*;
+    use crate::apply_tunable_parameters::ApplyTunableParameters;
 
     #[derive(schemars::JsonSchema)]
     struct TestToolInput;
@@ -86,7 +95,12 @@ mod tests {
         assert_eq!(ctx.top_p, Some(TopP::new(0.9).unwrap()));
         assert_eq!(ctx.reasoning, Some(reasoning));
         assert_eq!(ctx.verbosity, Some(Verbosity::Low));
-        assert_eq!(ctx.tools, vec![tool_def]);
+        // Only meta-tool definitions are sent to the provider
+        assert!(ctx
+            .tools
+            .iter()
+            .all(|t| t.name.as_str().starts_with("tools_") || t.name == ToolName::new("call_tool")));
+        assert!(ctx.tools.len() >= 3);
     }
 
     /// When the agent doesn't pin a verbosity, the context's existing

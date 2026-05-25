@@ -1,6 +1,5 @@
 ---
 source: crates/forge_domain/src/tools/catalog.rs
-assertion_line: 1268
 expression: tools
 ---
 {
@@ -475,7 +474,7 @@ expression: tools
       "nullable": true
     },
     "model": {
-      "description": "Optional model override for this subagent run. When set, the spawned\nagent will use this model id instead of its configured default. The\nmodel must belong to a provider the user has already authenticated\nwith — unauthenticated models are rejected. Use this when the user\nexplicitly requests a specific model for a subagent (e.g. \"spawn a\nsubagent with gpt-5.4-medium to do X\").",
+      "description": "Optional model override for this subagent run. When set, the spawned\nagent will use this model id instead of its configured default. The\nmodel must belong to a provider the user has already authenticated\nwith — unaunthenticated models are rejected. Use this when the user\nexplicitly requests a specific model for a subagent (e.g. \"spawn a\nsubagent with gpt-5.4-medium to do X\").",
       "type": "string",
       "nullable": true
     }
@@ -483,5 +482,42 @@ expression: tools
   "required": [
     "tasks",
     "agent_id"
+  ]
+}
+{
+  "title": "ToolsListInput",
+  "description": "Meta-tool: Lists all available tool names with brief descriptions.\nUse this to discover which tools are available before calling one.",
+  "type": "object"
+}
+{
+  "title": "ToolsInfoInput",
+  "description": "Meta-tool: Returns the full ToolDefinition (including input schema) for\na specific tool. Use this after `tools_list` to get the complete schema\nfor a tool you want to call.",
+  "type": "object",
+  "properties": {
+    "tool_name": {
+      "description": "The name of the tool to get information about (e.g., \"read\", \"write\",\n\"shell\")",
+      "type": "string"
+    }
+  },
+  "required": [
+    "tool_name"
+  ]
+}
+{
+  "title": "CallToolInput",
+  "description": "Meta-tool: Calls any tool by name with the provided arguments.\nUse this to execute a tool after looking up its schema via `tools_info`.\nThe `arguments` field must match the input schema of the tool being called.",
+  "type": "object",
+  "properties": {
+    "tool_name": {
+      "description": "The name of the tool to call (e.g., \"read\", \"write\", \"shell\")",
+      "type": "string"
+    },
+    "arguments": {
+      "description": "The arguments to pass to the tool, matching its input schema."
+    }
+  },
+  "required": [
+    "tool_name",
+    "arguments"
   ]
 }

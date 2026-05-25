@@ -58,6 +58,64 @@ pub enum ToolCatalog {
     TodoRead(TodoRead),
     #[serde(alias = "Task")]
     Task(TaskInput),
+    /// Meta-tool: Lists all available tool names with brief descriptions.
+    /// Use this to discover which tools are available before calling one.
+    #[serde(alias = "ToolsList")]
+    ToolsList(ToolsListInput),
+    /// Meta-tool: Returns the full ToolDefinition (including input schema) for
+    /// a specific tool. Use this after `tools_list` to get the complete schema
+    /// for a tool you want to call.
+    #[serde(alias = "ToolsInfo")]
+    ToolsInfo(ToolsInfoInput),
+    /// Meta-tool: Calls any tool by name with the provided arguments.
+    /// Use this to execute a tool after looking up its schema via `tools_info`.
+    /// The `arguments` field must match the input schema of the tool being called.
+    #[serde(alias = "CallTool")]
+    CallTool(CallToolInput),
+}
+
+/// Meta-tool: Lists all available tool names with brief descriptions.
+/// Use this to discover which tools are available before calling one.
+#[derive(Default, Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct ToolsListInput {}
+
+/// Meta-tool: Returns the full ToolDefinition (including input schema) for
+/// a specific tool. Use this after `tools_list` to get the complete schema
+/// for a tool you want to call.
+#[derive(Default, Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct ToolsInfoInput {
+    /// The name of the tool to get information about (e.g., "read", "write",
+    /// "shell")
+    pub tool_name: String,
+}
+
+/// Meta-tool: Calls any tool by name with the provided arguments.
+/// Use this to execute a tool after looking up its schema via `tools_info`.
+/// The `arguments` field must match the input schema of the tool being called.
+#[derive(Default, Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct CallToolInput {
+    /// The name of the tool to call (e.g., "read", "write", "shell")
+    pub tool_name: String,
+    /// The arguments to pass to the tool, matching its input schema.
+    pub arguments: serde_json::Value,
+}
+
+impl ToolDescription for ToolsListInput {
+    fn description(&self) -> String {
+        "Lists all available tool names with brief descriptions. Use this tool to discover which tools are available to call. Returns a JSON object with tool names and brief descriptions.".to_string()
+    }
+}
+
+impl ToolDescription for ToolsInfoInput {
+    fn description(&self) -> String {
+        "Returns the full ToolDefinition (including input schema, description, and name) for a specific tool. Use this after 'tools_list' to get the complete schema for a tool you want to call. The tool_name should match one of the names returned by 'tools_list'.".to_string()
+    }
+}
+
+impl ToolDescription for CallToolInput {
+    fn description(&self) -> String {
+        "Calls any tool by name with the provided arguments. Use this to execute a tool after looking up its schema via 'tools_info'. Pass the tool_name (the name of the tool to call) and arguments (a JSON object matching the tool's input schema). The tool will be executed and its output will be returned.".to_string()
+    }
 }
 
 /// Input structure for agent tool calls. This serves as the generic schema
@@ -95,7 +153,7 @@ pub struct TaskInput {
     /// Optional model override for this subagent run. When set, the spawned
     /// agent will use this model id instead of its configured default. The
     /// model must belong to a provider the user has already authenticated
-    /// with — unauthenticated models are rejected. Use this when the user
+    /// with — unaunthenticated models are rejected. Use this when the user
     /// explicitly requests a specific model for a subagent (e.g. "spawn a
     /// subagent with gpt-5.4-medium to do X").
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -835,6 +893,9 @@ impl ToolDescription for ToolCatalog {
             ToolCatalog::TodoWrite(v) => v.description(),
             ToolCatalog::TodoRead(v) => v.description(),
             ToolCatalog::Task(v) => v.description(),
+            ToolCatalog::ToolsList(v) => v.description(),
+            ToolCatalog::ToolsInfo(v) => v.description(),
+            ToolCatalog::CallTool(v) => v.description(),
         }
     }
 }
@@ -895,6 +956,9 @@ impl ToolCatalog {
             ToolCatalog::Task(_) => r#gen.into_root_schema_for::<TaskInput>(),
             ToolCatalog::TodoWrite(_) => r#gen.into_root_schema_for::<TodoWrite>(),
             ToolCatalog::TodoRead(_) => r#gen.into_root_schema_for::<TodoRead>(),
+            ToolCatalog::ToolsList(_) => r#gen.into_root_schema_for::<ToolsListInput>(),
+            ToolCatalog::ToolsInfo(_) => r#gen.into_root_schema_for::<ToolsInfoInput>(),
+            ToolCatalog::CallTool(_) => r#gen.into_root_schema_for::<CallToolInput>(),
         };
 
         // Apply transform to add nullable property and remove null from type
@@ -1020,7 +1084,10 @@ impl ToolCatalog {
             | ToolCatalog::Skill(_)
             | ToolCatalog::TodoWrite(_)
             | ToolCatalog::TodoRead(_)
-            | ToolCatalog::Task(_) => None,
+            | ToolCatalog::Task(_)
+            | ToolCatalog::ToolsList(_)
+            | ToolCatalog::ToolsInfo(_)
+            | ToolCatalog::CallTool(_) => None,
         }
     }
 
@@ -1136,6 +1203,24 @@ impl ToolCatalog {
     /// Identifies the kind of the built-in Tools
     pub fn kind(&self) -> ToolKind {
         self.clone().into()
+    }
+
+    /// Returns only the meta-tool definitions (tools_list, tools_info, call_tool).
+    /// These are the tool definitions that should be sent to LLM providers
+    /// instead of the full tool list, saving tokens on tool schema definitions.
+    pub fn meta_tool_definitions() -> Vec<ToolDefinition> {
+        use strum::IntoEnumIterator;
+        ToolCatalog::iter()
+            .filter(|tool| {
+                matches!(
+                    tool,
+                    ToolCatalog::ToolsList(_)
+                        | ToolCatalog::ToolsInfo(_)
+                        | ToolCatalog::CallTool(_)
+                )
+            })
+            .map(|tool| tool.definition())
+            .collect()
     }
 }
 
@@ -1925,5 +2010,216 @@ mod tests {
             "Should parse whitespace-padded 'patch' tool name"
         );
         assert!(matches!(actual.unwrap(), ToolCatalog::Patch(_)));
+    }
+
+    #[test]
+    fn test_meta_tool_definitions_are_correct() {
+        let definitions = ToolCatalog::meta_tool_definitions();
+
+        // Should have exactly 3 meta-tools
+        assert_eq!(definitions.len(), 3);
+
+        // All should have non-empty descriptions
+        let names: Vec<&str> = definitions.iter().map(|d| d.name.as_str()).collect();
+        assert!(names.contains(&"tools_list"));
+        assert!(names.contains(&"tools_info"));
+        assert!(names.contains(&"call_tool"));
+
+        for def in &definitions {
+            assert!(!def.description.is_empty(), "Meta-tool '{}' should have a description", def.name);
+        }
+    }
+
+    #[test]
+    fn test_meta_tool_definitions_have_schemas() {
+        let definitions = ToolCatalog::meta_tool_definitions();
+
+        for def in &definitions {
+            let schema = &def.input_schema;
+            let schema_str = serde_json::to_string(schema).unwrap();
+
+            assert!(
+                schema_str.contains("\"type\""),
+                "Meta-tool '{}' should have a JSON schema with a 'type' field: {}",
+                def.name,
+                schema_str
+            );
+        }
+    }
+
+    /// Functional test: simulate the LLM sending a `tools_list` call via the
+    /// standard ToolCallFull -> TryFrom<ToolCatalog> pipeline.
+    #[test]
+    fn test_meta_tool_tools_list_parse() {
+        use crate::{ToolCallArguments, ToolCallFull};
+
+        // This is exactly what the LLM sends to call tools_list
+        let tool_call = ToolCallFull {
+            name: ToolName::new("tools_list"),
+            call_id: Some("call_1".into()),
+            arguments: ToolCallArguments::from_json(r#"{}"#),
+            thought_signature: None,
+        };
+
+        let actual = ToolCatalog::try_from(tool_call);
+        assert!(actual.is_ok(), "tools_list should parse successfully");
+        assert!(matches!(actual.unwrap(), ToolCatalog::ToolsList(_)));
+    }
+
+    /// Functional test: simulate the LLM sending a `tools_info` call via the
+    /// standard pipeline.
+    #[test]
+    fn test_meta_tool_tools_info_parse() {
+        use crate::{ToolCallArguments, ToolCallFull};
+
+        let tool_call = ToolCallFull {
+            name: ToolName::new("tools_info"),
+            call_id: Some("call_2".into()),
+            arguments: ToolCallArguments::from_json(r#"{"tool_name": "read"}"#),
+            thought_signature: None,
+        };
+
+        let actual = ToolCatalog::try_from(tool_call);
+        assert!(actual.is_ok(), "tools_info should parse successfully");
+
+        if let Ok(ToolCatalog::ToolsInfo(info)) = actual {
+            assert_eq!(info.tool_name, "read");
+        } else {
+            panic!("Expected ToolsInfo variant");
+        }
+    }
+
+    /// Functional test: simulate the LLM sending a `call_tool` invocation via
+    /// the standard pipeline. This is the critical path — the LLM calls
+    /// `call_tool` to invoke an underlying tool.
+    #[test]
+    fn test_meta_tool_call_tool_parse() {
+        use crate::{ToolCallArguments, ToolCallFull};
+
+        let tool_call = ToolCallFull {
+            name: ToolName::new("call_tool"),
+            call_id: Some("call_3".into()),
+            arguments: ToolCallArguments::from_json(
+                r#"{"tool_name": "read", "arguments": {"file_path": "/test/file.rs", "show_line_numbers": true}}"#,
+            ),
+            thought_signature: None,
+        };
+
+        let actual = ToolCatalog::try_from(tool_call);
+        assert!(actual.is_ok(), "call_tool should parse successfully");
+
+        if let Ok(ToolCatalog::CallTool(input)) = actual {
+            assert_eq!(input.tool_name, "read", "Should extract tool_name");
+            assert_eq!(
+                input.arguments.get("file_path").and_then(|v| v.as_str()),
+                Some("/test/file.rs"),
+                "Should extract inner arguments"
+            );
+            assert_eq!(
+                input.arguments.get("show_line_numbers").and_then(|v| v.as_bool()),
+                Some(true),
+                "Should extract boolean arguments"
+            );
+        } else {
+            panic!("Expected CallTool variant");
+        }
+    }
+
+    /// Functional test: test that call_tool can round-trip with complex nested
+    /// arguments matching real tool schemas (e.g. multi_patch edits).
+    #[test]
+    fn test_meta_tool_call_tool_complex_arguments() {
+        use crate::{ToolCallArguments, ToolCallFull};
+
+        let tool_call = ToolCallFull {
+            name: ToolName::new("call_tool"),
+            call_id: Some("call_4".into()),
+            arguments: ToolCallArguments::from_json(
+                r#"{
+                    "tool_name": "multi_patch",
+                    "arguments": {
+                        "file_path": "/test/file.rs",
+                        "edits": [
+                            {"old_string": "foo", "new_string": "bar"},
+                            {"old_string": "baz", "new_string": "qux", "replace_all": true}
+                        ]
+                    }
+                }"#,
+            ),
+            thought_signature: None,
+        };
+
+        let actual = ToolCatalog::try_from(tool_call);
+        assert!(actual.is_ok(), "call_tool with complex args should parse");
+
+        if let Ok(ToolCatalog::CallTool(input)) = actual {
+            assert_eq!(input.tool_name, "multi_patch");
+            // Verify the inner arguments are preserved as a JSON object
+            let inner = &input.arguments;
+            assert_eq!(
+                inner.get("file_path").and_then(|v| v.as_str()),
+                Some("/test/file.rs")
+            );
+            let edits = inner.get("edits").and_then(|v| v.as_array());
+            assert!(edits.is_some(), "Should have edits array");
+            assert_eq!(edits.unwrap().len(), 2, "Should have 2 edits");
+        } else {
+            panic!("Expected CallTool variant");
+        }
+    }
+
+    /// Functional test: verify the serde tag-based deserialization of
+    /// ToolCatalog works for meta-tools directly from JSON (like what the
+    /// provider sends).
+    #[test]
+    fn test_meta_tool_serde_deserialize() {
+        // Direct JSON deserialization (simulating provider parsing)
+        let tools_list: ToolCatalog =
+            serde_json::from_str(r#"{"name": "tools_list", "arguments": {}}"#).unwrap();
+        assert!(matches!(tools_list, ToolCatalog::ToolsList(_)));
+
+        let tools_info: ToolCatalog =
+            serde_json::from_str(r#"{"name": "tools_info", "arguments": {"tool_name": "shell"}}"#)
+                .unwrap();
+        if let ToolCatalog::ToolsInfo(info) = tools_info {
+            assert_eq!(info.tool_name, "shell");
+        } else {
+            panic!("Expected ToolsInfo");
+        }
+
+        let call_tool: ToolCatalog = serde_json::from_str(
+            r#"{"name": "call_tool", "arguments": {"tool_name": "write", "arguments": {"file_path": "/test.txt", "content": "hi"}}}"#,
+        )
+        .unwrap();
+        if let ToolCatalog::CallTool(input) = call_tool {
+            assert_eq!(input.tool_name, "write");
+            assert_eq!(
+                input.arguments.get("content").and_then(|v| v.as_str()),
+                Some("hi")
+            );
+        } else {
+            panic!("Expected CallTool");
+        }
+    }
+
+    /// Functional test: verify `meta_tool_definitions()` definitions can be
+    /// serialized to wire format and back.
+    #[test]
+    fn test_meta_tool_definition_round_trip() {
+        let definitions = ToolCatalog::meta_tool_definitions();
+
+        for def in &definitions {
+            // Serialize the full definition to JSON (what gets sent to provider)
+            let json = serde_json::to_string(def).expect("Should serialize");
+            // Deserialize back
+            let back: crate::ToolDefinition =
+                serde_json::from_str(&json).expect("Should deserialize");
+            assert_eq!(def.name, back.name, "Name should round-trip for {}", def.name);
+            assert_eq!(
+                def.description, back.description,
+                "Description should round-trip for {}",
+                def.name
+            );
+        }
     }
 }

@@ -332,9 +332,12 @@ impl<
                 let todos = context.get_todos()?;
                 ToolOperation::TodoRead { output: todos }
             }
-            ToolCatalog::Task(_) => {
-                // Task tools are handled in ToolRegistry before reaching here
-                unreachable!("Task tool should be handled in ToolRegistry")
+            ToolCatalog::Task(_)
+            | ToolCatalog::ToolsList(_)
+            | ToolCatalog::ToolsInfo(_)
+            | ToolCatalog::CallTool(_) => {
+                // Task and meta-tools are handled in ToolRegistry before reaching here
+                unreachable!("Meta-tools should be handled in ToolRegistry")
             }
         })
     }

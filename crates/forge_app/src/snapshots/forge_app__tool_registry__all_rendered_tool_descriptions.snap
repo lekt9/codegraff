@@ -512,3 +512,21 @@ Since the user is greeting, use the greeting-responder agent to respond with a f
 </commentary>
 assistant: "I'm going to use the task tool to launch the greeting-responder agent"
 </example>
+
+---
+
+### tools_list
+
+Lists all available tool names with brief descriptions. Use this tool to discover which tools are available to call. Returns a JSON object with tool names and brief descriptions.
+
+---
+
+### tools_info
+
+Returns the full ToolDefinition (including input schema, description, and name) for a specific tool. Use this after 'tools_list' to get the complete schema for a tool you want to call. The tool_name should match one of the names returned by 'tools_list'.
+
+---
+
+### call_tool
+
+Calls any tool by name with the provided arguments. Use this to execute a tool after looking up its schema via 'tools_info'. Pass the tool_name (the name of the tool to call) and arguments (a JSON object matching the tool's input schema). The tool will be executed and its output will be returned.

@@ -87,7 +87,8 @@ impl Transformer for StripWorkingDir {
                         | SummaryTool::Task { .. }
                         | SummaryTool::Mcp { .. }
                         | SummaryTool::TodoWrite { .. }
-                        | SummaryTool::TodoRead => {
+                        | SummaryTool::TodoRead
+                        | SummaryTool::MetaTools { .. } => {
                             // These tools don't have paths to strip
                         }
                     }

@@ -136,6 +136,10 @@ impl FormatContent for ToolCatalog {
             ToolCatalog::Task(input) => {
                 Some(TitleFormat::debug("Task").sub_title(&input.agent_id).into())
             }
+            // Meta-tools don't produce visual tool input output
+            ToolCatalog::ToolsList(_) | ToolCatalog::ToolsInfo(_) | ToolCatalog::CallTool(_) => {
+                None
+            }
         }
     }
 }

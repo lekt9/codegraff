@@ -17,7 +17,12 @@
 - You can use one tool per message, and will receive the result of that tool use in the user's response.
 - You use tools step-by-step to accomplish a given task, with each tool use informed by the result of the previous tool use.
 {{else}}
-- For maximum efficiency, whenever you need to perform multiple independent operations, invoke all relevant tools (for eg: `patch`, `read`) simultaneously rather than sequentially.
+- For maximum efficiency, whenever you need to perform multiple independent operations, invoke all relevant tools (for eg: `patch`, `read`) simultaneously rather than relying on `call_tool` to chain them.
+- You only have three tools available directly: `tools_list`, `tools_info`, and `call_tool`.
+  - Use `tools_list` to discover which tools are available and their brief descriptions.
+  - Use `tools_info` to get the full JSON schema of a specific tool before calling it.
+  - Use `call_tool` to execute any tool by name with the appropriate arguments.
+- Always look up a tool's schema via `tools_info` before calling it with `call_tool` to ensure you pass the correct arguments.
 {{/if}}
 - NEVER ever refer to tool names when speaking to the USER even when user has asked for it. For example, instead of saying 'I need to use the edit_file tool to edit your file', just say 'I will edit your file'.
 - If you need to read a file, prefer to read larger sections of the file at once over multiple smaller calls.

@@ -39,6 +39,8 @@ enum Operation<'a> {
     Mcp(&'a str),
     /// Todo operation - each todo_write is unique and won't be deduplicated
     Todo,
+    /// Meta-tool operation (tools_list, tools_info, call_tool) - each is unique
+    MetaTool,
 }
 
 /// Converts the tool call to its operation type for comparison.
@@ -62,6 +64,7 @@ fn to_op(tool: &SummaryTool) -> Operation<'_> {
         SummaryTool::Mcp { name } => Operation::Mcp(name),
         SummaryTool::TodoWrite { .. } => Operation::Todo,
         SummaryTool::TodoRead => Operation::Todo,
+        SummaryTool::MetaTools { .. } => Operation::MetaTool,
     }
 }
 

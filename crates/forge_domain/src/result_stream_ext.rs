@@ -288,7 +288,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        BoxStream, Content, FinishReason, TokenCount, ToolCall, ToolCallArguments, ToolCallId,
+        BoxStream, Content, FinishReason, TokenCount, ToolCall, ToolCallId,
         ToolName,
     };
 
@@ -765,16 +765,14 @@ mod tests {
         // Actual: Convert stream to full message
         let actual = result_stream.into_full(false).await;
 
-        // Expected: Should not fail with invalid tool calls
-        assert!(actual.is_ok());
-        let actual = actual.unwrap();
-        let expected = ToolCallFull {
-            name: ToolName::new("test_tool"),
-            call_id: Some(ToolCallId::new("call_123")),
-            arguments: ToolCallArguments::from_json("invalid json {"),
-            thought_signature: None,
-        };
-        assert_eq!(actual.tool_calls[0], expected);
+        // Expected: Invalid JSON should now produce a retryable error
+        assert!(actual.is_err());
+        let err = actual.unwrap_err();
+        assert!(
+            err.downcast_ref::<crate::Error>()
+                .is_some_and(|e| matches!(e, crate::Error::Retryable(_))),
+            "Expected Retryable error, got: {err:?}"
+        );
     }
 
     #[tokio::test]

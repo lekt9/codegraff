@@ -28,6 +28,8 @@ pub struct Orchestrator<S> {
     error_tracker: ToolErrorTracker,
     hook: Arc<Hook>,
     config: forge_config::ForgeConfig,
+    auto_continue_analyzer: AutoContinueAnalyzer,
+    auto_continue_count: usize,
     /// Optional sidecar that records per-tool-call trajectory rows for
     /// debugging. None disables tracing entirely (zero cost). Wired in by
     /// the caller when `CODEGRAFF_TRACE=1`.
@@ -51,6 +53,8 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
             models: Default::default(),
             error_tracker: Default::default(),
             hook: Arc::new(Hook::default()),
+            auto_continue_analyzer: AutoContinueAnalyzer::new(AutoContinueConfig::default()),
+            auto_continue_count: 0,
             trajectory_recorder: None,
         }
     }
@@ -58,6 +62,37 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
     /// Get a reference to the internal conversation
     pub fn get_conversation(&self) -> &Conversation {
         &self.conversation
+    }
+
+    /// Computes the ratio of tool-result messages to assistant messages in the
+    /// most recent N entries of the context. Used as one signal for the
+    /// auto-continue analyzer.
+    fn calculate_recent_tool_call_ratio(&self, context: &Context) -> f64 {
+        const LOOKBACK_ENTRIES: usize = 10;
+
+        let messages = &context.messages;
+        let recent = messages.iter().rev().take(LOOKBACK_ENTRIES);
+
+        let mut tool_count = 0usize;
+        let mut assistant_count = 0usize;
+
+        for entry in recent {
+            match &entry.message {
+                ContextMessage::Text(text_msg) if text_msg.role == Role::Assistant => {
+                    assistant_count += 1;
+                }
+                ContextMessage::Tool(_) => {
+                    tool_count += 1;
+                }
+                _ => {}
+            }
+        }
+
+        if assistant_count == 0 {
+            return 0.0;
+        }
+
+        tool_count as f64 / assistant_count as f64
     }
 
     // Helper function to get all tool results from a vector of tool calls
@@ -454,10 +489,52 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
                 .handle(&response_event, &mut self.conversation)
                 .await?;
 
-            // Turn is completed, if finish_reason is 'stop'. Gemini models return stop as
-            // finish reason with tool calls.
-            is_complete =
-                message.finish_reason == Some(FinishReason::Stop) && message.tool_calls.is_empty();
+            // Auto-continue analysis: detect when the model stopped mid-task
+            // and decide whether to auto-resume.
+            let last_event_was_tool_result = context
+                .messages
+                .last()
+                .map(|e| matches!(&e.message, ContextMessage::Tool(_)))
+                .unwrap_or(false);
+
+            let recent_tool_call_ratio = self.calculate_recent_tool_call_ratio(&context);
+
+            let analysis_content = if message.content.is_empty() {
+                None
+            } else {
+                Some(message.content.clone())
+            };
+
+            let decision = self.auto_continue_analyzer.analyze(
+                &analysis_content,
+                &message.finish_reason,
+                last_event_was_tool_result,
+                recent_tool_call_ratio,
+            );
+
+            if decision.should_continue
+                && self.auto_continue_count
+                    < self.auto_continue_analyzer.config.max_auto_continues
+            {
+                tracing::warn!(
+                    confidence = decision.confidence,
+                    auto_continue_count = self.auto_continue_count,
+                    "Auto-continue triggered: {}",
+                    decision.reason
+                );
+
+                self.auto_continue_count += 1;
+
+                is_complete = false;
+            } else {
+                // Turn is completed, if finish_reason is 'stop'. Gemini models
+                // return stop as finish reason with tool calls.
+                is_complete = message.finish_reason == Some(FinishReason::Stop)
+                    && message.tool_calls.is_empty();
+                if is_complete {
+                    self.auto_continue_count = 0;
+                }
+            }
 
             // Should yield if a tool is asking for a follow-up
             should_yield = is_complete
@@ -542,6 +619,11 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
             self.services.update(self.conversation.clone()).await?;
             request_count += 1;
 
+            // Emit live token usage after context is fully updated (LLM
+            // response + tool results folded in) so the UI shows the
+            // current context size before the next LLM call.
+            self.emit_context_usage(&context).await?;
+
             // Update metrics in conversation
             tool_context.with_metrics(|metrics| {
                 self.conversation.metrics = metrics.clone();
@@ -601,6 +683,40 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
         }
 
         Ok(())
+    }
+
+    /// Emits a debug-style context usage line to the UI showing current
+    /// token count, cached tokens, and compaction threshold.
+    async fn emit_context_usage(&self, context: &Context) -> anyhow::Result<()> {
+        let token_count = context.token_count();
+        let threshold_info = self
+            .agent
+            .compact
+            .token_threshold
+            .map(|t| format!(" / {}", Self::humanize(t)))
+            .unwrap_or_default();
+        let prefix = match token_count {
+            TokenCount::Approx(_) => "~",
+            TokenCount::Actual(_) => "",
+        };
+        self.send(
+            TitleFormat::debug(format!(
+                "Context {}{}{threshold_info}",
+                prefix,
+                Self::humanize(*token_count),
+            ))
+            .into(),
+        )
+        .await
+    }
+
+    /// Formats a token count into a human-readable string (e.g. 1.5k, 2.3M)
+    fn humanize(n: usize) -> String {
+        match n {
+            n if n >= 1_000_000 => format!("{:.1}M", n as f64 / 1_000_000.0),
+            n if n >= 1_000 => format!("{:.1}k", n as f64 / 1_000.0),
+            _ => n.to_string(),
+        }
     }
 
     fn get_model(&self) -> ModelId {

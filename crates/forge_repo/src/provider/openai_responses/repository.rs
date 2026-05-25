@@ -169,6 +169,7 @@ impl<T: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig>>
                 }
                 forge_domain::AuthMethod::GoogleAdc => {}
                 forge_domain::AuthMethod::AwsProfile => {}
+                forge_domain::AuthMethod::CodegraffDevice(_) => {}
             });
 
         // Codex provider requires the ChatGPT-Account-Id header extracted

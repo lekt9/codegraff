@@ -2,9 +2,9 @@ use std::time::Duration;
 
 use forge_app::{AuthStrategy, OAuthHttpProvider, StrategyFactory};
 use forge_domain::{
-    ApiKey, ApiKeyRequest, AuthContextRequest, AuthContextResponse, AuthCredential, CodeRequest,
-    DeviceCodeRequest, OAuthConfig, OAuthTokenResponse, OAuthTokens, ProviderId, URLParam,
-    URLParamSpec,
+    ApiKey, ApiKeyRequest, AuthContextRequest, AuthContextResponse, AuthCredential,
+    CodeRequest, CodegraffDeviceConfig, DeviceCodeRequest, OAuthConfig, OAuthTokenResponse,
+    OAuthTokens, ProviderId, URLParam, URLParamSpec,
 };
 use google_cloud_auth::credentials::Builder;
 use oauth2::basic::BasicClient;
@@ -1065,6 +1065,168 @@ async fn exchange_oauth_for_api_key(
     ))
 }
 
+
+pub struct CodegraffDeviceStrategy {
+    provider_id: ProviderId,
+    config: CodegraffDeviceConfig,
+}
+
+impl CodegraffDeviceStrategy {
+    pub fn new(provider_id: ProviderId, config: CodegraffDeviceConfig) -> Self {
+        Self { provider_id, config }
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct CodegraffStartResponse {
+    device_code: String,
+    user_code: String,
+    verification_uri: String,
+    verification_uri_complete: Option<String>,
+    expires_in: u64,
+    interval: u64,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct CodegraffPollResponse {
+    status: String,
+    api_key: Option<String>,
+}
+
+#[async_trait::async_trait]
+impl AuthStrategy for CodegraffDeviceStrategy {
+    async fn init(&self) -> anyhow::Result<AuthContextRequest> {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+
+        let hostname = std::env::var("HOSTNAME")
+            .or_else(|_| std::env::var("COMPUTERNAME"))
+            .unwrap_or_else(|_| "unknown".into());
+        let user = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "unknown".into());
+        let device_label = format!("graff on {hostname} ({user})");
+
+        let base = self.config.api_url.as_str().trim_end_matches('/');
+        let start_url = format!("{base}/v1/device/start");
+        let response = client
+            .post(&start_url)
+            .header("Content-Type", "application/json")
+            .json(&serde_json::json!({ "device_label": device_label }))
+            .send()
+            .await
+            .map_err(|e| {
+                AuthError::InitiationFailed(format!("Device start request failed: {e}"))
+            })?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(
+                AuthError::InitiationFailed(format!("Device start failed ({status}): {body}"))
+                    .into(),
+            );
+        }
+
+        let data: CodegraffStartResponse = response.json().await.map_err(|e| {
+            AuthError::InitiationFailed(format!("Failed to parse device start response: {e}"))
+        })?;
+
+        let verification_uri = Url::parse(&data.verification_uri)
+            .unwrap_or_else(|_| Url::parse("https://codegraff.com/cli/auth").unwrap());
+        let verification_uri_complete = data
+            .verification_uri_complete
+            .and_then(|u| Url::parse(&u).ok());
+
+        let dummy_config = OAuthConfig {
+            auth_url: Url::parse(&start_url).unwrap(),
+            token_url: Url::parse(&format!("{base}/v1/device/poll")).unwrap(),
+            client_id: String::new().into(),
+            scopes: vec![],
+            redirect_uri: None,
+            use_pkce: false,
+            token_refresh_url: None,
+            custom_headers: None,
+            extra_auth_params: None,
+        };
+
+        Ok(AuthContextRequest::DeviceCode(DeviceCodeRequest {
+            user_code: data.user_code.into(),
+            device_code: data.device_code.into(),
+            verification_uri,
+            verification_uri_complete,
+            expires_in: data.expires_in,
+            interval: data.interval,
+            oauth_config: dummy_config,
+        }))
+    }
+
+    async fn complete(
+        &self,
+        context_response: AuthContextResponse,
+    ) -> anyhow::Result<AuthCredential> {
+        match context_response {
+            AuthContextResponse::DeviceCode(ctx) => {
+                let client = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()?;
+                let base = self.config.api_url.as_str().trim_end_matches('/');
+                let poll_url = format!("{base}/v1/device/poll");
+                let device_code = ctx.request.device_code.to_string();
+                let interval = Duration::from_secs(ctx.request.interval.max(1));
+                let deadline =
+                    tokio::time::Instant::now() + Duration::from_secs(ctx.request.expires_in);
+
+                loop {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(AuthError::Expired.into());
+                    }
+                    tokio::time::sleep(interval).await;
+
+                    let resp = client
+                        .post(&poll_url)
+                        .header("Content-Type", "application/json")
+                        .json(&serde_json::json!({ "device_code": device_code }))
+                        .send()
+                        .await
+                        .map_err(|e| AuthError::PollFailed(format!("{e}")))?;
+
+                    let poll: CodegraffPollResponse = resp.json().await.map_err(|e| {
+                        AuthError::PollFailed(format!("Bad poll response: {e}"))
+                    })?;
+
+                    match poll.status.as_str() {
+                        "ok" => {
+                            let api_key = poll.api_key.ok_or_else(|| {
+                                AuthError::CompletionFailed("approved but no key".into())
+                            })?;
+                            return Ok(AuthCredential::new_api_key(
+                                self.provider_id.clone(),
+                                ApiKey::from(api_key),
+                            ));
+                        }
+                        "pending" => continue,
+                        "denied" => return Err(AuthError::Denied.into()),
+                        "expired" => return Err(AuthError::Expired.into()),
+                        other => {
+                            return Err(AuthError::PollFailed(format!(
+                                "Unexpected status: {other}"
+                            ))
+                            .into());
+                        }
+                    }
+                }
+            }
+            _ => Err(AuthError::InvalidContext("Expected DeviceCode context".into()).into()),
+        }
+    }
+
+    async fn refresh(&self, credential: &AuthCredential) -> anyhow::Result<AuthCredential> {
+        Ok(credential.clone())
+    }
+}
+
 /// Enum wrapper for all strategy implementations
 /// Eliminates heap allocation and dynamic dispatch
 pub enum AnyAuthStrategy {
@@ -1077,6 +1239,7 @@ pub enum AnyAuthStrategy {
     GoogleAdc(GoogleAdcStrategy),
     AwsProfile(AwsProfileStrategy),
     CodexDevice(CodexDeviceStrategy),
+    CodegraffDevice(CodegraffDeviceStrategy),
 }
 
 #[async_trait::async_trait]
@@ -1092,6 +1255,7 @@ impl AuthStrategy for AnyAuthStrategy {
             Self::GoogleAdc(s) => s.init().await,
             Self::AwsProfile(s) => s.init().await,
             Self::CodexDevice(s) => s.init().await,
+            Self::CodegraffDevice(s) => s.init().await,
         }
     }
 
@@ -1109,6 +1273,7 @@ impl AuthStrategy for AnyAuthStrategy {
             Self::GoogleAdc(s) => s.complete(context_response).await,
             Self::AwsProfile(s) => s.complete(context_response).await,
             Self::CodexDevice(s) => s.complete(context_response).await,
+            Self::CodegraffDevice(s) => s.complete(context_response).await,
         }
     }
 
@@ -1123,6 +1288,7 @@ impl AuthStrategy for AnyAuthStrategy {
             Self::GoogleAdc(s) => s.refresh(credential).await,
             Self::AwsProfile(s) => s.refresh(credential).await,
             Self::CodexDevice(s) => s.refresh(credential).await,
+            Self::CodegraffDevice(s) => s.refresh(credential).await,
         }
     }
 }
@@ -1201,6 +1367,11 @@ impl StrategyFactory for ForgeAuthStrategyFactory {
             forge_domain::AuthMethod::CodexDevice(config) => Ok(AnyAuthStrategy::CodexDevice(
                 CodexDeviceStrategy::new(provider_id, config),
             )),
+            forge_domain::AuthMethod::CodegraffDevice(config) => {
+                Ok(AnyAuthStrategy::CodegraffDevice(
+                    CodegraffDeviceStrategy::new(provider_id, config),
+                ))
+            }
         }
     }
 }

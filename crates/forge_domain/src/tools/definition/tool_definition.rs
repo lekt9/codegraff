@@ -1,8 +1,39 @@
 use derive_setters::Setters;
 use schemars::Schema;
+use schemars::generate::SchemaGenerator;
+use schemars::transform::{Transform, transform_subschemas};
 use serde::{Deserialize, Serialize};
 
 use crate::ToolName;
+
+/// Recursively removes JSON Schema `title` fields from every schema node.
+///
+/// Rust type names are emitted as `title` by the `JsonSchema` derive. These
+/// internal implementation details should not be forwarded to LLM provider APIs.
+#[derive(Debug, Clone, Default)]
+pub struct RemoveSchemaTitles;
+
+impl Transform for RemoveSchemaTitles {
+    fn transform(&mut self, schema: &mut Schema) {
+        if let Some(map) = schema.as_object_mut() {
+            map.remove("title");
+        }
+
+        transform_subschemas(self, schema);
+    }
+}
+
+/// Returns a schema generator that strips `title` fields from generated schemas.
+///
+/// All schemas produced via this generator omit internal Rust type names, so
+/// provider-facing tool schemas stay focused on the accepted input shape.
+pub fn tool_schema_generator() -> SchemaGenerator {
+    schemars::generate::SchemaSettings::default()
+        .with(|s| {
+            s.transforms.push(Box::new(RemoveSchemaTitles));
+        })
+        .into_generator()
+}
 
 /// Optional MCP tool annotations (mirrors the MCP `ToolAnnotations` shape).
 ///
@@ -31,6 +62,7 @@ pub struct ToolAnnotations {
 pub struct ToolDefinition {
     pub name: ToolName,
     pub description: String,
+    #[setters(skip)]
     pub input_schema: Schema,
     /// Optional output schema (MCP `outputSchema`) describing the structure of
     /// `structured_content` results. Populated for MCP tools that advertise it;
@@ -47,19 +79,69 @@ pub struct ToolDefinition {
 }
 
 impl ToolDefinition {
-    /// Create a new ToolDefinition
+    /// Create a new ToolDefinition with an empty input schema.
     pub fn new<N: ToString>(name: N) -> Self {
         ToolDefinition {
             name: ToolName::new(name),
             description: String::new(),
-            input_schema: schemars::schema_for!(()), // Empty input schema
+            input_schema: tool_schema_generator().into_root_schema_for::<()>(),
             output_schema: None,
             annotations: None,
             title: None,
         }
     }
+
+    /// Sets the input schema.
+    ///
+    /// # Arguments
+    /// * `input_schema` - The JSON schema describing accepted tool input
+    pub fn input_schema(mut self, input_schema: impl Into<Schema>) -> Self {
+        self.input_schema = input_schema.into();
+        self
+    }
 }
 
 pub trait ToolDescription {
     fn description(&self) -> String;
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+    use schemars::JsonSchema;
+    use serde::Deserialize as SerdeDeserialize;
+
+    use super::*;
+
+    /// Test tool input with nested Rust types that schemars would title.
+    #[derive(SerdeDeserialize, JsonSchema)]
+    #[allow(dead_code)]
+    struct InternalPatchInput {
+        old_string: String,
+        nested: NestedInput,
+    }
+
+    #[derive(SerdeDeserialize, JsonSchema)]
+    #[allow(dead_code)]
+    struct NestedInput {
+        value: String,
+    }
+
+    #[test]
+    fn test_tool_schema_generator_strips_titles() {
+        let fixture = tool_schema_generator();
+        let actual =
+            serde_json::to_value(fixture.into_root_schema_for::<InternalPatchInput>()).unwrap();
+
+        assert_eq!(actual.pointer("/title"), None);
+        assert_eq!(actual.pointer("/properties/nested/title"), None);
+    }
+
+    #[test]
+    fn test_tool_definition_new_has_no_title() {
+        let fixture = ToolDefinition::new("patch");
+        let actual = serde_json::to_value(&fixture.input_schema).unwrap();
+        let expected = None;
+        assert_eq!(actual.pointer("/title"), expected);
+    }
 }

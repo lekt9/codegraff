@@ -3651,5 +3651,21 @@
     "url": "https://integrate.api.nvidia.com/v1/chat/completions",
     "models": "https://integrate.api.nvidia.com/v1/models",
     "auth_methods": ["api_key"]
+  },
+  {
+    "id": "codegraff",
+    "api_key_vars": "CODEGRAFF_API_KEY",
+    "url_param_vars": [],
+    "response_type": "OpenAI",
+    "url": "https://gateway.codegraff.com/v1/chat/completions",
+    "models": "https://gateway.codegraff.com/v1/models",
+    "auth_methods": [
+      {
+        "codegraff_device": {
+          "api_url": "https://gateway.codegraff.com"
+        }
+      },
+      "api_key"
+    ]
   }
 ]

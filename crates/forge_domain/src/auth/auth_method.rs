@@ -2,6 +2,13 @@ use serde::{Deserialize, Serialize};
 
 use super::OAuthConfig;
 
+/// Configuration for the Codegraff custom device-code auth flow.
+/// Returns an API key directly (not OAuth tokens).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodegraffDeviceConfig {
+    pub api_url: url::Url,
+}
+
 /// Authentication method configuration
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -17,6 +24,8 @@ pub enum AuthMethod {
     AwsProfile,
     #[serde(rename = "codex_device")]
     CodexDevice(OAuthConfig),
+    #[serde(rename = "codegraff_device")]
+    CodegraffDevice(CodegraffDeviceConfig),
 }
 
 impl AuthMethod {
@@ -42,7 +51,7 @@ impl AuthMethod {
             Self::OAuthDevice(config) | Self::OAuthCode(config) | Self::CodexDevice(config) => {
                 Some(config)
             }
-            Self::ApiKey | Self::GoogleAdc | Self::AwsProfile => None,
+            Self::ApiKey | Self::GoogleAdc | Self::AwsProfile | Self::CodegraffDevice(_) => None,
         }
     }
 }

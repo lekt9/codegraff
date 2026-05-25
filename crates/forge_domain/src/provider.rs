@@ -81,6 +81,7 @@ impl ProviderId {
     pub const ADAL: ProviderId = ProviderId(Cow::Borrowed("adal"));
     pub const XIAOMI_MIMO: ProviderId = ProviderId(Cow::Borrowed("xiaomi_mimo"));
     pub const NVIDIA: ProviderId = ProviderId(Cow::Borrowed("nvidia"));
+    pub const CODEGRAFF: ProviderId = ProviderId(Cow::Borrowed("codegraff"));
 
     /// Returns all built-in provider IDs
     ///
@@ -121,6 +122,7 @@ impl ProviderId {
             ProviderId::ADAL,
             ProviderId::XIAOMI_MIMO,
             ProviderId::NVIDIA,
+            ProviderId::CODEGRAFF,
         ]
     }
 

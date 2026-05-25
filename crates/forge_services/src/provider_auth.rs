@@ -108,6 +108,11 @@ where
             AuthContextResponse::DeviceCode(ctx) => {
                 if provider_id == forge_domain::ProviderId::CODEX {
                     AuthMethod::CodexDevice(ctx.request.oauth_config.clone())
+                } else if provider_id == forge_domain::ProviderId::CODEGRAFF {
+                    let mut base = ctx.request.oauth_config.auth_url.clone();
+                    base.set_path("");
+                    let config = forge_domain::CodegraffDeviceConfig { api_url: base };
+                    AuthMethod::CodegraffDevice(config)
                 } else {
                     AuthMethod::OAuthDevice(ctx.request.oauth_config.clone())
                 }

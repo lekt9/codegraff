@@ -83,7 +83,7 @@ pub async fn on_update(api: Arc<impl API>, update: Option<&Update>) {
 
     // Check if version is development version, in which case we skip the update
     // check
-    if VERSION.contains("dev") || VERSION == "0.1.0" || VERSION == "0.1.5" {
+    if VERSION.contains("dev") || VERSION == "0.1.0" || VERSION == "0.1.5" || VERSION == "0.2.11" {
         // Skip update for development version 0.1.0
         return;
     }

@@ -328,6 +328,9 @@ impl From<Agent> for ToolDefinition {
             description,
             input_schema: crate::tool_schema_generator()
                 .into_root_schema_for::<crate::AgentInput>(),
+            output_schema: None,
+            annotations: None,
+            title: None,
         }
     }
 }

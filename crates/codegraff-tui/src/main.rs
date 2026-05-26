@@ -4748,6 +4748,7 @@ fn auth_method_label(method: &AuthMethod) -> &'static str {
         AuthMethod::GoogleAdc => "Google ADC",
         AuthMethod::AwsProfile => "AWS profile",
         AuthMethod::CodexDevice(_) => "Codex device",
+        AuthMethod::CodegraffDevice(_) => "Codegraff device",
     }
 }
 

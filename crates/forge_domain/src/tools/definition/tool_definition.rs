@@ -146,8 +146,8 @@ mod tests {
 
     #[test]
     fn test_tool_definition_round_trip_preserves_no_title() {
-        let gen = tool_schema_generator();
-        let schema = gen.into_root_schema_for::<InternalPatchInput>();
+        let generator = tool_schema_generator();
+        let schema = generator.into_root_schema_for::<InternalPatchInput>();
         let fixture = ToolDefinition::new("patch")
             .description("Patch a file")
             .input_schema(schema);
@@ -161,8 +161,8 @@ mod tests {
 
     #[test]
     fn test_tool_definition_serialization_has_no_title() {
-        let gen = tool_schema_generator();
-        let schema = gen.into_root_schema_for::<InternalPatchInput>();
+        let generator = tool_schema_generator();
+        let schema = generator.into_root_schema_for::<InternalPatchInput>();
         let fixture = ToolDefinition {
             name: ToolName::new("patch"),
             description: "Patch a file".to_string(),
@@ -175,7 +175,7 @@ mod tests {
 
         assert_eq!(actual.pointer("/input_schema/title"), None);
         assert_eq!(
-            actual.pointer("/input_schema/\/NestedInput/title"),
+            actual.pointer("/input_schema/$defs/NestedInput/title"),
             None
         );
     }

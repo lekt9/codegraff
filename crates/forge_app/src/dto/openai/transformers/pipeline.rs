@@ -131,9 +131,6 @@ fn is_deepseek_provider(provider: &Provider<Url>) -> bool {
     provider.id.as_ref() == "deepseek"
 }
 
-fn is_xiaomi_mimo_provider(provider: &Provider<Url>) -> bool {
-    provider.id == ProviderId::XIAOMI_MIMO
-}
 
 /// Checks if a request should use DeepSeek-style reasoning replay.
 ///

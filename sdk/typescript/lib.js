@@ -291,12 +291,119 @@ class Graff {
   version() {
     return this._api.version();
   }
+
+  // ── Sandboxes ──────────────────────────────────────────────────────────
+
+  async createSandbox(opts = {}) {
+    return Sandbox.create(this, opts);
+  }
+
+  async getSandbox(id) {
+    return Sandbox.get(this, id);
+  }
+
+  async listSandboxes() {
+    return Sandbox.list(this);
+  }
 }
+
+// ── Sandbox ────────────────────────────────────────────────────────────────
+
+const GATEWAY_URL = process.env.CODEGRAFF_GATEWAY_URL || "https://gateway.codegraff.com";
+
+async function gatewayFetch(apiKey, method, path, body) {
+  const res = await fetch(`${GATEWAY_URL}${path}`, {
+    method,
+    headers: {
+      "Authorization": `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: body != null ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`Gateway ${method} ${path} failed (${res.status}): ${text}`);
+  }
+  const ct = res.headers.get("content-type") || "";
+  if (ct.includes("application/json")) return res.json();
+  return res.text();
+}
+
+class Sandbox {
+  constructor(graff, id) {
+    this._graff = graff;
+    this._apiKey = process.env.CODEGRAFF_API_KEY || process.env.CG_API_KEY || "";
+    this.id = id;
+  }
+
+  static async create(graff, opts = {}) {
+    const apiKey = process.env.CODEGRAFF_API_KEY || process.env.CG_API_KEY || "";
+    const data = await gatewayFetch(apiKey, "POST", "/v1/sandboxes", {
+      language: opts.language || "javascript",
+      autoStopMinutes: opts.autoStopMinutes ?? 30,
+      labels: opts.labels,
+    });
+    return new Sandbox(graff, data.id);
+  }
+
+  static async get(graff, id) {
+    const apiKey = process.env.CODEGRAFF_API_KEY || process.env.CG_API_KEY || "";
+    await gatewayFetch(apiKey, "GET", `/v1/sandboxes/${encodeURIComponent(id)}`);
+    return new Sandbox(graff, id);
+  }
+
+  static async list(graff) {
+    const apiKey = process.env.CODEGRAFF_API_KEY || process.env.CG_API_KEY || "";
+    return gatewayFetch(apiKey, "GET", "/v1/sandboxes");
+  }
+
+  async info() {
+    return gatewayFetch(this._apiKey, "GET", `/v1/sandboxes/${encodeURIComponent(this.id)}`);
+  }
+
+  async exec(command, opts = {}) {
+    return gatewayFetch(this._apiKey, "POST", `/v1/sandboxes/${encodeURIComponent(this.id)}/exec`, {
+      command,
+      cwd: opts.cwd,
+      env: opts.env,
+      timeoutSeconds: opts.timeoutSeconds,
+    });
+  }
+
+  async upload(content, destPath) {
+    const b64 = Buffer.isBuffer(content) ? content.toString("base64") : Buffer.from(content).toString("base64");
+    await gatewayFetch(this._apiKey, "POST", `/v1/sandboxes/${encodeURIComponent(this.id)}/upload`, {
+      path: destPath,
+      contentBase64: b64,
+    });
+  }
+
+  async download(filePath) {
+    const data = await gatewayFetch(this._apiKey, "POST", `/v1/sandboxes/${encodeURIComponent(this.id)}/download`, {
+      path: filePath,
+    });
+    return Buffer.from(data.contentBase64, "base64");
+  }
+
+  async stop() {
+    await gatewayFetch(this._apiKey, "POST", `/v1/sandboxes/${encodeURIComponent(this.id)}/stop`);
+  }
+
+  async start() {
+    await gatewayFetch(this._apiKey, "POST", `/v1/sandboxes/${encodeURIComponent(this.id)}/start`);
+  }
+
+  async destroy() {
+    await gatewayFetch(this._apiKey, "DELETE", `/v1/sandboxes/${encodeURIComponent(this.id)}`);
+  }
+}
+
 
 module.exports = {
   // High-level
   Graff,
   GraffSession,
+  Sandbox,
   runAgent,
   // Helpers
   newConversationId,

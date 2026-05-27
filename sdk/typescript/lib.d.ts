@@ -131,6 +131,59 @@ export interface TrajectoryEvent {
   [k: string]: unknown;
 }
 
+// ── Sandbox types ────────────────────────────────────────────────────────
+
+export type SandboxState = "started" | "stopped" | "creating" | "error";
+
+export interface SandboxCreateOptions {
+  /** Language runtime for the sandbox (default: "javascript"). */
+  language?: string;
+  /** Auto-stop after this many minutes of inactivity (default: 30). 0 = never. */
+  autoStopMinutes?: number;
+  /** Optional labels attached to the sandbox. */
+  labels?: Record<string, string>;
+}
+
+export interface SandboxInfo {
+  id: string;
+  state: SandboxState;
+  cpu: number;
+  memory: number;
+  disk: number;
+  labels: Record<string, string>;
+  createdAt: string;
+}
+
+export interface ExecResult {
+  exitCode: number;
+  result: string;
+}
+
+export class Sandbox {
+  readonly id: string;
+  /** Create a new sandbox. Spins up in milliseconds. */
+  static create(graff: Graff, opts?: SandboxCreateOptions): Promise<Sandbox>;
+  /** Get an existing sandbox by ID. */
+  static get(graff: Graff, id: string): Promise<Sandbox>;
+  /** List all sandboxes for the authenticated user. */
+  static list(graff: Graff): Promise<SandboxInfo[]>;
+  /** Current sandbox info (refreshed from gateway). */
+  info(): Promise<SandboxInfo>;
+  /** Execute a shell command in the sandbox. */
+  exec(command: string, opts?: { cwd?: string; env?: Record<string, string>; timeoutSeconds?: number }): Promise<ExecResult>;
+  /** Upload a file to the sandbox. */
+  upload(content: Buffer | string, destPath: string): Promise<void>;
+  /** Download a file from the sandbox. */
+  download(path: string): Promise<Buffer>;
+  /** Stop the sandbox (preserves state, stops billing). */
+  stop(): Promise<void>;
+  /** Start a stopped sandbox. */
+  start(): Promise<void>;
+  /** Destroy the sandbox permanently. */
+  destroy(): Promise<void>;
+}
+
+
 // ── Top-level API ────────────────────────────────────────────────────────
 
 export function runAgent(opts: RunAgentOptions): AsyncGenerator<AgentEvent, void, unknown>;
@@ -189,6 +242,14 @@ export class Graff {
 
   // Observability
   listTrajectory(conversationId: string): Promise<TrajectoryEvent[]>;
+
+  // Sandboxes
+  /** Create a new cloud sandbox. */
+  createSandbox(opts?: SandboxCreateOptions): Promise<Sandbox>;
+  /** Get an existing sandbox by ID. */
+  getSandbox(id: string): Promise<Sandbox>;
+  /** List all sandboxes for the authenticated user. */
+  listSandboxes(): Promise<SandboxInfo[]>;
 
   version(): string;
 }

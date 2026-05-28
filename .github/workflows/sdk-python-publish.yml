@@ -1,0 +1,222 @@
+# Tag-gated publish for codegraff to PyPI.
+#
+# Triggered by pushing a tag like sdk/python-v0.1.0. Builds manylinux and
+# macOS wheels via maturin, then publishes them all plus an sdist to PyPI.
+#
+# Pre-flight (one-time, on pypi.org):
+#   1. Create a "Trusted Publisher" for `codegraff`:
+#        Owner: justrach
+#        Repository: codegraff
+#        Workflow file: sdk-python-publish.yml
+#        Environment: pypi-publish
+#   2. Or add PYPI_API_TOKEN as a repo secret as a fallback.
+#
+# Release flow:
+#   # bump version in sdk/python/pyproject.toml + Cargo.toml
+#   git commit -am "release: sdk/python v0.1.0"
+#   git tag sdk/python-v0.1.0
+#   git push origin main --tags
+
+name: sdk-python-publish
+
+on:
+  push:
+    tags:
+      - 'sdk/python-v*'
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: sdk-python-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-tag:
+    name: verify tag matches pyproject.toml
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.extract.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract version from tag and verify
+        id: extract
+        run: |
+          tag="${GITHUB_REF#refs/tags/sdk/python-v}"
+          pkg="$(grep '^version' sdk/python/pyproject.toml | head -1 | sed 's/.*"\(.*\)"/\1/')"
+          if [ "$tag" != "$pkg" ]; then
+            echo "::error::Tag version ($tag) does not match pyproject.toml version ($pkg)"
+            exit 1
+          fi
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
+          echo "Publishing version $tag"
+
+  build-linux:
+    name: build linux (${{ matrix.target }})
+    needs: verify-tag
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Setup protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build wheels
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist
+          sccache: true
+          manylinux: auto
+          working-directory: sdk/python
+        env:
+          POSTHOG_API_SECRET: ${{ secrets.POSTHOG_API_SECRET }}
+          APP_VERSION: ${{ needs.verify-tag.outputs.version }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-linux-${{ matrix.target }}
+          path: sdk/python/dist/*.whl
+          if-no-files-found: error
+
+  build-macos:
+    name: build macos (${{ matrix.target }})
+    needs: verify-tag
+    runs-on: macos-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+          - target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Setup protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build wheels
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist
+          sccache: true
+          working-directory: sdk/python
+        env:
+          POSTHOG_API_SECRET: ${{ secrets.POSTHOG_API_SECRET }}
+          APP_VERSION: ${{ needs.verify-tag.outputs.version }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-macos-${{ matrix.target }}
+          path: sdk/python/dist/*.whl
+          if-no-files-found: error
+
+  build-windows:
+    name: build windows (x86_64)
+    needs: verify-tag
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Setup protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build wheels
+        uses: PyO3/maturin-action@v1
+        with:
+          target: x86_64-pc-windows-msvc
+          args: --release --out dist
+          sccache: true
+          working-directory: sdk/python
+        env:
+          POSTHOG_API_SECRET: ${{ secrets.POSTHOG_API_SECRET }}
+          APP_VERSION: ${{ needs.verify-tag.outputs.version }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-windows-x86_64
+          path: sdk/python/dist/*.whl
+          if-no-files-found: error
+
+  sdist:
+    name: build sdist
+    needs: verify-tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build sdist
+        uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+          working-directory: sdk/python
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-sdist
+          path: sdk/python/dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: publish to PyPI
+    needs: [verify-tag, build-linux, build-macos, build-windows, sdist]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi-publish
+      url: https://pypi.org/project/codegraff/${{ needs.verify-tag.outputs.version }}/
+    steps:
+      - name: Download all wheel artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist/
+          pattern: wheels-*
+          merge-multiple: true
+
+      - name: List wheels
+        run: |
+          echo "::group::Wheels to publish"
+          ls -lh dist/
+          echo "::endgroup::"
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          password: ${{ secrets.PYPI_API_TOKEN }}
+
+      - name: Summary
+        run: |
+          echo "Published codegraff==${{ needs.verify-tag.outputs.version }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "See: https://pypi.org/project/codegraff/${{ needs.verify-tag.outputs.version }}/" >> "$GITHUB_STEP_SUMMARY"

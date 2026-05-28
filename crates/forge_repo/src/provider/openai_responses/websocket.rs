@@ -718,6 +718,28 @@ fn parse_text_message(
             // logic doesn't depend on which transport surfaced the error.
             return Err(super::response::map_wrapped_websocket_error(error_event));
         }
+        super::response::ResponsesStreamEvent::ResponseCompleted { response } => {
+            // Codex backend `response.completed` over WS. Mirrors the HTTP/SSE
+            // handling in repository.rs: emit a terminal Message built via
+            // `into_response_completed_message`, which encodes the `end_turn`
+            // continue-turn signal as an absent finish_reason on the message.
+            // When the server asks the turn to continue (end_turn == Some(false)),
+            // leave the session non-terminal so the WS loop keeps reading.
+            let end_turn = response.end_turn;
+            let item = super::response::StreamItem::Message(Box::new(
+                super::response::into_response_completed_message(response),
+            ));
+            let terminal = end_turn != Some(false);
+            (item, terminal, terminal, None)
+        }
+        super::response::ResponsesStreamEvent::ResponseIncomplete { response } => {
+            // Codex backend `response.incomplete` over WS. Surface as a hard
+            // error so the orchestrator stops the turn instead of looping on a
+            // truncated assistant message — same as the HTTP/SSE path.
+            return Err(super::response::into_response_incomplete_error(
+                response.incomplete_details.map(|d| d.reason),
+            ));
+        }
         super::response::ResponsesStreamEvent::Response(event) => {
             let response_id = response_id_from_event(&event);
             let success = matches!(

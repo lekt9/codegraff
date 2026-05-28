@@ -1,0 +1,24 @@
+[package]
+name = "forge_sdk_python"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "PyO3 bindings exposing the codegraff agent to Python."
+
+[lib]
+name = "codegraff"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.24", features = ["extension-module"] }
+forge_api = { path = "../../crates/forge_api" }
+forge_app = { path = "../../crates/forge_app" }
+forge_config = { path = "../../crates/forge_config" }
+forge_domain = { path = "../../crates/forge_domain" }
+forge_stream = { path = "../../crates/forge_stream" }
+serde.workspace = true
+serde_json.workspace = true
+futures = "0.3"
+tokio = { version = "1", features = ["full"] }
+anyhow = "1"
+rustls = "0.23"

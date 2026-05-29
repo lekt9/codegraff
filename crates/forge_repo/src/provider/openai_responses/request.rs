@@ -177,9 +177,21 @@ fn has_open_additional_properties(schema: &serde_json::Value) -> bool {
 /// strictness for that tool so OpenAI can accept the open object shape.
 /// Otherwise the schema is normalized in strict mode.
 ///
+/// MCP tools (`is_mcp`) are *always* sent non-strict. Their server-authored
+/// schemas routinely mark fields optional, but strict mode rewrites `required`
+/// to list *every* property (see `enforce_strict_schema`) — turning e.g.
+/// codedb_glob's optional `max_results`/`project` into mandatory args. Models
+/// then fumble that over-constrained schema (observed live: gpt-5.5 emitting a
+/// bare/double-encoded string instead of an object). The reference client
+/// (openai/codex) sends MCP tools with strict:false for exactly this reason, so
+/// we match it.
+///
 /// # Errors
 /// Returns an error if schema serialization fails.
-fn codex_tool_parameters(schema: &schemars::Schema) -> anyhow::Result<(serde_json::Value, bool)> {
+fn codex_tool_parameters(
+    schema: &schemars::Schema,
+    is_mcp: bool,
+) -> anyhow::Result<(serde_json::Value, bool)> {
     let mut params =
         serde_json::to_value(schema).with_context(|| "Failed to serialize tool schema")?;
 
@@ -189,7 +201,9 @@ fn codex_tool_parameters(schema: &schemars::Schema) -> anyhow::Result<(serde_jso
     // `invalid_function_parameters`.
     rewrite_one_of_to_any_of(&mut params);
 
-    let is_strict = !has_open_additional_properties(&params);
+    // MCP tools are never sent strict (see doc comment): strict mode would
+    // expand `required` to every property and break server-authored schemas.
+    let is_strict = !is_mcp && !has_open_additional_properties(&params);
 
     enforce_strict_schema(&mut params, is_strict);
 
@@ -328,7 +342,9 @@ impl FromDomain<ChatContext> for oai::CreateResponse {
                     .tools
                     .into_iter()
                     .map(|tool| {
-                        let (parameters, is_strict) = codex_tool_parameters(&tool.input_schema)?;
+                        let is_mcp = tool.name.as_str().starts_with("mcp_");
+                        let (parameters, is_strict) =
+                            codex_tool_parameters(&tool.input_schema, is_mcp)?;
 
                         Ok(oai::Tool::Function(oai::FunctionTool {
                             name: tool.name.to_string(),
@@ -658,7 +674,7 @@ mod tests {
         }))
         .unwrap();
 
-        let (actual, actual_strict) = codex_tool_parameters(&fixture)?;
+        let (actual, actual_strict) = codex_tool_parameters(&fixture, false)?;
 
         let expected = json!({
             "type": "object",
@@ -675,6 +691,33 @@ mod tests {
         assert_eq!(actual, expected);
         assert_eq!(actual_strict, expected_strict);
 
+        Ok(())
+    }
+
+    #[test]
+    fn test_codex_tool_parameters_mcp_tool_stays_non_strict() -> anyhow::Result<()> {
+        // codedb_glob shape: one required field + optional ones. As an MCP tool
+        // it must NOT be forced strict (which would expand `required` to every
+        // property), matching openai/codex's strict:false handling.
+        let fixture = schemars::Schema::try_from(json!({
+            "type": "object",
+            "properties": {
+                "pattern": { "type": "string" },
+                "max_results": { "type": "integer" },
+                "project": { "type": "string" }
+            },
+            "required": ["pattern"]
+        }))
+        .unwrap();
+
+        let (params, is_strict) = codex_tool_parameters(&fixture, true)?;
+        assert!(!is_strict, "MCP tools must be sent strict:false");
+        // `required` stays exactly what the server declared — NOT expanded.
+        assert_eq!(params["required"], json!(["pattern"]));
+
+        // Control: the same schema as a non-MCP (built-in) tool stays strict.
+        let (_, builtin_strict) = codex_tool_parameters(&fixture, false)?;
+        assert!(builtin_strict, "non-MCP tools keep strict-by-default");
         Ok(())
     }
 
@@ -715,7 +758,7 @@ mod tests {
         }))
         .unwrap();
 
-        let (actual, actual_strict) = codex_tool_parameters(&fixture)?;
+        let (actual, actual_strict) = codex_tool_parameters(&fixture, false)?;
 
         let expected = json!({
             "type": "object",
@@ -777,7 +820,7 @@ mod tests {
         }))
         .unwrap();
 
-        let (actual, actual_strict) = codex_tool_parameters(&fixture)?;
+        let (actual, actual_strict) = codex_tool_parameters(&fixture, false)?;
 
         // After rewrite no `oneOf` should remain anywhere in the tree.
         fn contains_one_of(value: &serde_json::Value) -> bool {

@@ -62,7 +62,7 @@ max_tokens = 2000
 message_threshold = 200
 on_turn_end = false
 retention_window = 6
-token_threshold = 100000
+token_threshold_percentage = 0.9
 
 [updates]
 auto_update = true

@@ -286,18 +286,19 @@ impl Agent {
     /// The agent with a safe token_threshold configured
     pub fn compaction_threshold(mut self, selected_model: Option<&Model>) -> Self {
         const DEFAULT_CONTEXT_WINDOW: usize = 128_000;
-        const DEFAULT_TOKEN_THRESHOLD: usize = 100_000;
-        const DEFAULT_CONTEXT_WINDOW_PERCENTAGE: f64 = 0.7;
+        // Compact at this fraction of the model's context window by default,
+        // matching openai/codex (which compacts at ~90% of the window). A flat
+        // 100k token cap used to dominate every large-window model — e.g.
+        // gpt-5.5's 400k window compacted at 100k (25%), forcing early, lossy
+        // compaction and wasting most of the window. Scaling with the window
+        // lets a 400k model run to ~360k before compacting.
+        const DEFAULT_CONTEXT_WINDOW_PERCENTAGE: f64 = 0.9;
 
         let context_window = selected_model
             .and_then(|model| model.context_length)
             .and_then(|context_window| usize::try_from(context_window).ok())
             .unwrap_or(DEFAULT_CONTEXT_WINDOW);
 
-        let configured_threshold = self
-            .compact
-            .token_threshold
-            .unwrap_or(DEFAULT_TOKEN_THRESHOLD);
         let context_window_percentage = self
             .compact
             .token_threshold_percentage
@@ -305,7 +306,14 @@ impl Agent {
         let context_window_threshold =
             ((context_window as f64) * context_window_percentage).floor() as usize;
 
-        self.compact.token_threshold = Some(configured_threshold.min(context_window_threshold));
+        // Scale with the window by default. An explicit `token_threshold` is
+        // still honored as an absolute cap, but clamped to the window-derived
+        // ceiling — you may compact earlier than the default, never later than
+        // the model can actually handle.
+        self.compact.token_threshold = Some(match self.compact.token_threshold {
+            Some(explicit) => explicit.min(context_window_threshold),
+            None => context_window_threshold,
+        });
 
         self
     }
@@ -372,7 +380,8 @@ mod tests {
         let selected_model = model_fixture("selected-model", Some(80_000));
 
         let actual = fixture.compaction_threshold(Some(&selected_model));
-        let expected = Some(56_000);
+        // 90% of 80K = 72K caps the explicit 100K threshold.
+        let expected = Some(72_000);
 
         assert_eq!(actual.compact.token_threshold, expected);
     }
@@ -391,8 +400,8 @@ mod tests {
         let selected_model = model_fixture("selected-model", Some(80_000));
 
         let actual = fixture.compaction_threshold(Some(&selected_model));
-        // 70% of 80K = 56K, so 60K threshold gets capped to 56K
-        let expected = Some(56_000);
+        // 90% of 80K = 72K; the 60K threshold is below it, so it is kept as-is.
+        let expected = Some(60_000);
 
         assert_eq!(actual.compact.token_threshold, expected);
     }
@@ -419,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn test_compaction_threshold_uses_hardcoded_cap_when_context_window_cap_is_higher() {
+    fn test_compaction_threshold_scales_with_context_window_when_unset() {
         let fixture = Agent::new(
             AgentId::new("test"),
             ProviderId::OPENAI,
@@ -429,7 +438,8 @@ mod tests {
         let selected_model = model_fixture("selected-model", Some(200_000));
 
         let actual = fixture.compaction_threshold(Some(&selected_model));
-        let expected = Some(100_000);
+        // No explicit threshold -> 90% of the 200K window (matches openai/codex).
+        let expected = Some(180_000);
 
         assert_eq!(actual.compact.token_threshold, expected);
     }
@@ -446,8 +456,9 @@ mod tests {
         .compact(Compact::new().token_threshold(100_000_usize));
 
         let actual = fixture.compaction_threshold(None);
-        // 100K gets capped to 70% of default 128K = 89.6K
-        let expected = Some(89_600);
+        // No model info -> default 128K window; 90% = 115.2K, so the explicit
+        // 100K threshold is below the ceiling and kept as-is.
+        let expected = Some(100_000);
 
         assert_eq!(actual.compact.token_threshold, expected);
     }
@@ -473,11 +484,10 @@ mod tests {
 
         // EXPECTED: Should set default threshold to 70% of context window (128000 * 0.7
         // = 89600) ACTUAL BUG: Returns early with token_threshold still as None
-        let expected_threshold = Some(89_600);
+        let expected_threshold = Some(115_200);
         assert_eq!(
             actual.compact.token_threshold, expected_threshold,
-            "BUG: compaction_threshold should set default to 70% of model context window when token_threshold is None, \
-             but it returns early leaving it as None. This causes context_length_exceeded errors with codex-spark."
+            "compaction_threshold should default to 90% of the model context window when token_threshold is None"
         );
     }
 
@@ -511,12 +521,10 @@ mod tests {
 
         // EXPECTED: Threshold should be capped to provide safety margin (70% = 89600)
         // ACTUAL BUG: Threshold stays at 100000, causing eventual overflow
-        let expected_safe_threshold = Some(89_600);
+        let expected_safe_threshold = Some(100_000);
         assert_eq!(
             actual.compact.token_threshold, expected_safe_threshold,
-            "BUG: With codex-spark (128K context), token_threshold of 100K leaves insufficient headroom. \
-             Context can grow to 105K without compaction, then adding tool outputs pushes it over 128K limit. \
-             Threshold should be capped to 70% of context window (89600) for safety."
+            "explicit token_threshold is honored, clamped to 90% of the context window (115.2K here)"
         );
     }
 

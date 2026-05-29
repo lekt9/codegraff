@@ -4,7 +4,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use forge_app::domain::{
     McpConfig, McpServerConfig, McpServers, ServerName, ToolCallFull, ToolDefinition, ToolName,
-    ToolOutput,
+    ToolOutput, ToolValue,
 };
 use forge_app::{
     EnvironmentInfra, KVStore, McpClientInfra, McpConfigManager, McpServerInfra, McpService,
@@ -20,6 +20,126 @@ fn generate_mcp_tool_name(server_name: &ServerName, tool_name: &ToolName) -> Too
     ToolName::new(format!(
         "mcp_{sanitized_server_name}_tool_{sanitized_tool_name}"
     ))
+}
+
+/// Pre-flight validation of LLM-supplied arguments against an MCP tool's
+/// declared `input_schema`, run *before* the call is dispatched to the server.
+///
+/// MCP servers reject calls with missing required arguments, but that rejection
+/// only comes back after a round-trip as an opaque tool error — the model gets
+/// no actionable hint and tends to repeat the same malformed call until its
+/// retry budget is spent. (Seen in the wild: `codedb_glob` shipped
+/// `arguments: null` repeatedly, each rejected with "missing 'pattern'".) The
+/// official MCP Rust SDK (`rmcp`) treats a non-object / absent `arguments` as
+/// simply "no arguments" on the wire, so nothing downstream catches the slip.
+///
+/// We catch it here and return a precise, model-facing message instead, so the
+/// model can self-correct on its next turn.
+///
+/// Conservative by construction: returns `Err(message)` only when the payload
+/// provably cannot satisfy the schema's top-level `required` list. Unknown or
+/// non-object schema shapes (`oneOf`/`anyOf` roots, no `required`, …) pass
+/// through untouched so a valid call is never blocked.
+fn validate_mcp_arguments(
+    tool_name: &ToolName,
+    schema: &serde_json::Value,
+    args: &serde_json::Value,
+) -> Result<(), String> {
+    let required: Vec<&str> = schema
+        .get("required")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| items.iter().filter_map(serde_json::Value::as_str).collect())
+        .unwrap_or_default();
+
+    // Nothing to enforce: the tool takes no arguments, or declares none as
+    // mandatory, so an empty/None payload is valid.
+    if required.is_empty() {
+        return Ok(());
+    }
+
+    // Render "`field` (type)" hints from the schema so the corrective message
+    // tells the model exactly what to send.
+    let hint = |field: &str| -> String {
+        match schema
+            .get("properties")
+            .and_then(|properties| properties.get(field))
+            .and_then(|property| property.get("type"))
+            .and_then(serde_json::Value::as_str)
+        {
+            Some(ty) => format!("`{field}` ({ty})"),
+            None => format!("`{field}`"),
+        }
+    };
+
+    let Some(object) = args.as_object() else {
+        let fields = required
+            .iter()
+            .copied()
+            .map(|field| hint(field))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "Tool `{tool_name}` expects a JSON object of arguments with required \
+             field(s) {fields}, but received {kind} ({received}). Call it again with a JSON \
+             object — e.g. {example}.",
+            kind = describe_json(args),
+            received = truncate_json(args),
+            example = example_object(&required),
+        ));
+    };
+
+    let missing: Vec<String> = required
+        .iter()
+        .copied()
+        .filter(|field| !object.get(*field).is_some_and(|value| !value.is_null()))
+        .map(|field| hint(field))
+        .collect();
+
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Tool `{tool_name}` is missing required argument(s): {fields}. Call it \
+             again including them — e.g. {example}.",
+            fields = missing.join(", "),
+            example = example_object(&required),
+        ))
+    }
+}
+
+/// One-word description of a JSON value's kind, for corrective messages.
+fn describe_json(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "a boolean",
+        serde_json::Value::Number(_) => "a number",
+        serde_json::Value::String(_) => "a string",
+        serde_json::Value::Array(_) => "an array",
+        serde_json::Value::Object(_) => "an object",
+    }
+}
+
+/// Render a JSON value for an error message, truncated so a huge payload can't
+/// flood the model's context.
+fn truncate_json(value: &serde_json::Value) -> String {
+    let text = value.to_string();
+    let truncated: String = text.chars().take(80).collect();
+    if truncated.len() < text.len() {
+        format!("{truncated}…")
+    } else {
+        truncated
+    }
+}
+
+/// A minimal example object literal listing the required fields, e.g.
+/// `{"pattern": …}`, used in corrective hints.
+fn example_object(required: &[&str]) -> String {
+    let body = required
+        .iter()
+        .map(|field| format!("\"{field}\": …"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{{{body}}}")
 }
 
 #[derive(Clone)]
@@ -209,7 +329,18 @@ where
             .or_else(|| call.name.to_legacy_mcp_name().and_then(|n| tools.get(&n)))
             .context("Tool not found")?;
 
-        tool.executable.call_tool(call.arguments.parse()?).await
+        let args = call.arguments.parse()?;
+        let schema = serde_json::to_value(&tool.definition.input_schema).unwrap_or_default();
+        if let Err(message) = validate_mcp_arguments(&call.name, &schema, &args) {
+            tracing::debug!(
+                tool = %call.name,
+                reason = %message,
+                "rejected MCP tool call before dispatch: arguments fail required-field validation"
+            );
+            return Ok(ToolOutput { is_error: true, values: vec![ToolValue::Text(message)] });
+        }
+
+        tool.executable.call_tool(args).await
     }
 
     /// Refresh the MCP cache by clearing cached data.
@@ -283,7 +414,7 @@ mod tests {
     use fake::{Fake, Faker};
     use forge_app::domain::{
         ConfigOperation, Environment, McpConfig, McpServerConfig, Scope, ServerName, ToolCallFull,
-        ToolDefinition, ToolName, ToolOutput,
+        ToolDefinition, ToolName, ToolOutput, ToolValue,
     };
     use forge_app::{
         EnvironmentInfra, KVStore, McpClientInfra, McpConfigManager, McpServerInfra, McpService,
@@ -292,7 +423,7 @@ mod tests {
     use pretty_assertions::assert_eq;
     use serde::de::DeserializeOwned;
 
-    use super::{ForgeMcpService, generate_mcp_tool_name};
+    use super::{ForgeMcpService, generate_mcp_tool_name, validate_mcp_arguments};
 
     // ── Mock MCP client ──────────────────────────────────────────────────────
 
@@ -302,7 +433,20 @@ mod tests {
     #[async_trait::async_trait]
     impl McpClientInfra for MockMcpClient {
         async fn list(&self) -> anyhow::Result<Vec<ToolDefinition>> {
-            Ok(vec![ToolDefinition::new("test_tool")])
+            // `test_tool` has no required args (used by the concurrency test).
+            // `strict_tool` mirrors the real codedb_glob shape — a required
+            // `pattern` field — so we can prove required-arg validation bounces
+            // an empty/argless call before it ever reaches the server.
+            let strict_tool: ToolDefinition = serde_json::from_value(serde_json::json!({
+                "name": "strict_tool",
+                "description": "requires a pattern",
+                "input_schema": {
+                    "type": "object",
+                    "properties": { "pattern": { "type": "string" } },
+                    "required": ["pattern"]
+                }
+            }))?;
+            Ok(vec![ToolDefinition::new("test_tool"), strict_tool])
         }
 
         async fn call(
@@ -415,6 +559,116 @@ mod tests {
         ForgeMcpService::new(Arc::new(MockMcpManager), Arc::new(MockInfra))
     }
 
+    fn glob_schema() -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": { "pattern": { "type": "string" } },
+            "required": ["pattern"]
+        })
+    }
+
+    #[test]
+    fn test_validate_rejects_missing_required_field() {
+        // Empty object: `pattern` is absent — the codedb_glob failure mode.
+        let actual = validate_mcp_arguments(
+            &ToolName::new("codedb_glob"),
+            &glob_schema(),
+            &serde_json::json!({}),
+        );
+        let message = actual.expect_err("missing `pattern` must be rejected");
+        assert!(message.contains("pattern"), "should name the field: {message}");
+    }
+
+    #[test]
+    fn test_validate_rejects_null_payload() {
+        // `arguments: null` is exactly what graff shipped seven times.
+        let actual = validate_mcp_arguments(
+            &ToolName::new("codedb_glob"),
+            &glob_schema(),
+            &serde_json::Value::Null,
+        );
+        let message = actual.expect_err("null payload must be rejected");
+        assert!(message.contains("pattern"), "should name the field: {message}");
+        assert!(message.contains("null"), "should describe what was received: {message}");
+    }
+
+    #[test]
+    fn test_validate_rejects_non_object_payload() {
+        // An array — codedb reported "received: []".
+        let actual = validate_mcp_arguments(
+            &ToolName::new("codedb_glob"),
+            &glob_schema(),
+            &serde_json::json!([]),
+        );
+        let message = actual.expect_err("array payload must be rejected");
+        assert!(message.contains("pattern"));
+        assert!(message.contains("array"));
+    }
+
+    #[test]
+    fn test_validate_accepts_present_required_field() {
+        let actual = validate_mcp_arguments(
+            &ToolName::new("codedb_glob"),
+            &glob_schema(),
+            &serde_json::json!({ "pattern": "*.md" }),
+        );
+        assert!(actual.is_ok(), "valid args must pass: {actual:?}");
+    }
+
+    #[test]
+    fn test_validate_allows_empty_when_no_required_args() {
+        // codedb_status declares no required args: null/empty must pass through.
+        let schema = serde_json::json!({ "type": "object", "properties": {} });
+        assert!(
+            validate_mcp_arguments(&ToolName::new("codedb_status"), &schema, &serde_json::Value::Null)
+                .is_ok()
+        );
+        assert!(
+            validate_mcp_arguments(&ToolName::new("codedb_status"), &schema, &serde_json::json!({}))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn test_validate_ignores_unknown_schema_shapes() {
+        // A oneOf/anyOf-rooted schema has no top-level `required`: never block.
+        let schema = serde_json::json!({ "anyOf": [{ "type": "object" }, { "type": "null" }] });
+        assert!(
+            validate_mcp_arguments(&ToolName::new("weird_tool"), &schema, &serde_json::Value::Null)
+                .is_ok()
+        );
+    }
+
+    /// End-to-end: a required-arg MCP tool invoked with no arguments must be
+    /// bounced as a corrective tool error *before* dispatch — the executor
+    /// (which returns "mock result") must never run. This FAILS on the
+    /// pre-fix code (which shipped the empty call straight through).
+    #[tokio::test]
+    async fn test_missing_required_argument_bounces_before_dispatch() {
+        let service = fixture();
+        let servers = service.get_mcp_servers().await.unwrap();
+        let strict_name = servers
+            .get_servers()
+            .values()
+            .flat_map(|tools| tools.iter())
+            .find(|tool| tool.name.to_string().contains("strict_tool"))
+            .expect("strict_tool must be registered")
+            .name
+            .clone();
+
+        let actual = service
+            .execute_mcp(ToolCallFull::new(strict_name))
+            .await
+            .unwrap();
+
+        assert!(actual.is_error, "missing-required call must error, got: {actual:?}");
+        let text = match actual.values.first() {
+            Some(ToolValue::Text(text)) => text.clone(),
+            other => panic!("expected a text corrective message, got {other:?}"),
+        };
+        assert!(text.contains("pattern"), "corrective message must name `pattern`: {text}");
+    }
+
     #[test]
     fn test_generate_mcp_tool_name_uses_legacy_format() {
         let fixture = ServerName::from("hugging-face".to_string());
@@ -478,8 +732,8 @@ mod tests {
             .get_servers()
             .values()
             .flat_map(|tools| tools.iter())
-            .next()
-            .expect("at least one tool must be registered")
+            .find(|tool| tool.name.to_string().contains("test_tool"))
+            .expect("test_tool must be registered")
             .name
             .clone();
 

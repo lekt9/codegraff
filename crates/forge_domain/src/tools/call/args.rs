@@ -92,17 +92,31 @@ impl ToolCallArguments {
     }
 
     pub fn parse(&self) -> Result<Value, Error> {
-        match self {
+        let value = match self {
             ToolCallArguments::Unparsed(json) => {
-                Ok(
-                    json_repair(json).map_err(|error| crate::Error::ToolCallArgument {
-                        error,
-                        args: json.to_owned(),
-                    })?,
-                )
+                json_repair(json).map_err(|error| crate::Error::ToolCallArgument {
+                    error,
+                    args: json.to_owned(),
+                })?
             }
-            ToolCallArguments::Parsed(value) => Ok(value.to_owned()),
+            ToolCallArguments::Parsed(value) => value.to_owned(),
+        };
+
+        // Some providers/models double-encode tool arguments: the function-call
+        // `arguments` payload is a JSON *string* whose contents are themselves
+        // the intended object — e.g. gpt-5.5 over the Responses API emitting
+        // "{\"pattern\":\"**/*.md\"}" instead of {"pattern":"**/*.md"}. Tool
+        // arguments are always objects, so if we ended up with a bare string
+        // that itself parses to an object, peel off that extra layer (the
+        // Deserialize impl already does this for the non-streaming path).
+        if let Value::String(inner) = &value
+            && let Ok(unwrapped) = json_repair::<Value>(inner)
+            && unwrapped.is_object()
+        {
+            return Ok(unwrapped);
         }
+
+        Ok(value)
     }
 
     pub fn from_json(str: &str) -> Self {
@@ -409,6 +423,24 @@ mod tests {
         let actual = fixture.parse().unwrap();
         let expected = value;
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_parse_unwraps_double_encoded_object() {
+        // gpt-5.5 over the Responses API stringifies the whole arguments object
+        // and sends it as a JSON string instead of a raw object.
+        let fixture =
+            ToolCallArguments::from_json(r#""{\"pattern\":\"**/*.md\",\"max_results\":1000}""#);
+        let actual = fixture.parse().unwrap();
+        let expected = json!({"pattern": "**/*.md", "max_results": 1000});
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_parse_leaves_genuine_object_untouched() {
+        let fixture = ToolCallArguments::from_json(r#"{"pattern": "**/*.md"}"#);
+        let actual = fixture.parse().unwrap();
+        assert_eq!(actual, json!({"pattern": "**/*.md"}));
     }
 
     #[test]

@@ -469,12 +469,10 @@ expression: tools
   ]
 }
 {
-  "title": "ToolsListInput",
   "description": "Meta-tool: Lists all available tool names with brief descriptions.\nUse this to discover which tools are available before calling one.",
   "type": "object"
 }
 {
-  "title": "ToolsInfoInput",
   "description": "Meta-tool: Returns the full ToolDefinition (including input schema) for\na specific tool. Use this after `tools_list` to get the complete schema\nfor a tool you want to call.",
   "type": "object",
   "properties": {
@@ -488,7 +486,6 @@ expression: tools
   ]
 }
 {
-  "title": "CallToolInput",
   "description": "Meta-tool: Calls any tool by name with the provided arguments.\nUse this to execute a tool after looking up its schema via `tools_info`.\nThe `arguments` field must match the input schema of the tool being called.",
   "type": "object",
   "properties": {

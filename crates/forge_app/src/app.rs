@@ -279,7 +279,8 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ForgeAp
                 tracing_handler
                     .clone()
                     .and(DoomLoopDetector::default())
-                    .and(ReadWithoutWriteDetector::default()),
+                    .and(ReadWithoutWriteDetector::default())
+                    .and(CompactionHandler::new(agent.clone(), environment.clone())),
             )
             .on_response(
                 tracing_handler

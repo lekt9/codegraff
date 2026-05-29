@@ -66,6 +66,27 @@ fn filter_base64_images_from_tool_output(output: &ToolOutput) -> ToolOutput {
     ToolOutput { is_error: output.is_error, values: filtered_values }
 }
 
+/// Flat char-equivalent for a vision image in the token approximation. Image
+/// token cost is roughly fixed per image (not proportional to the base64 data
+/// length), so a constant is far closer than counting the data URL — which
+/// would massively over-count.
+const IMAGE_APPROX_CHARS: usize = 4_000;
+
+/// Char count contributed by a single tool-result value for token
+/// approximation. Crucially this counts `Json` — the shape MCP tools return via
+/// `structured_content` — and images. Previously every variant but `Text`
+/// counted as zero, so MCP-heavy contexts were drastically under-estimated and
+/// never crossed the compaction threshold.
+fn tool_value_char_count(value: &ToolValue) -> usize {
+    match value {
+        ToolValue::Text(text) => text.chars().count(),
+        ToolValue::AI { value, .. } => value.chars().count(),
+        ToolValue::Json(json) => json.to_string().chars().count(),
+        ToolValue::Image(_) => IMAGE_APPROX_CHARS,
+        ToolValue::Empty => 0,
+    }
+}
+
 impl ContextMessage {
     pub fn content(&self) -> Option<&str> {
         match self {
@@ -99,12 +120,9 @@ impl ContextMessage {
                 .output
                 .values
                 .iter()
-                .map(|result| match result {
-                    ToolValue::Text(text) => text.chars().count(),
-                    _ => 0,
-                })
+                .map(tool_value_char_count)
                 .sum(),
-            _ => 0,
+            ContextMessage::Image(_) => IMAGE_APPROX_CHARS,
         };
 
         char_count.div_ceil(4)
@@ -625,17 +643,26 @@ impl Context {
 
     /// Returns the token count for context
     pub fn token_count(&self) -> TokenCount {
-        let actual = self
-            .messages
-            .last()
-            .as_ref()
-            .and_then(|u| u.usage)
-            .map(|u| u.total_tokens)
-            .unwrap_or_default();
+        let approx = self.token_count_approx();
 
-        match actual {
-            TokenCount::Actual(actual) if actual > 0 => TokenCount::Actual(actual),
-            _ => TokenCount::Approx(self.token_count_approx()),
+        // The *last* message is frequently a tool result with no usage attached,
+        // which used to collapse this to the approximation. Scan back to the
+        // most recent provider-reported usage and use it as a floor — but never
+        // report below the approximation, since tool results appended after that
+        // usage snapshot aren't reflected in it (otherwise an MCP-heavy context
+        // can grow unbounded without ever crossing the compaction threshold).
+        let last_actual = self
+            .messages
+            .iter()
+            .rev()
+            .find_map(|entry| entry.usage)
+            .map(|usage| usage.total_tokens);
+
+        match last_actual {
+            Some(TokenCount::Actual(actual)) if actual > 0 => {
+                TokenCount::Actual(actual.max(approx))
+            }
+            _ => TokenCount::Approx(approx),
         }
     }
 
@@ -1124,6 +1151,50 @@ mod tests {
     }
 
     #[test]
+    fn test_tool_value_char_count_includes_json() {
+        // MCP tools return structured_content as Json — previously counted 0.
+        let json = serde_json::json!({"pattern": "*.md", "matches": ["a.md", "b.md"]});
+        let expected = json.to_string().chars().count();
+        assert!(expected > 0);
+        assert_eq!(super::tool_value_char_count(&crate::ToolValue::Json(json)), expected);
+        assert_eq!(
+            super::tool_value_char_count(&crate::ToolValue::Text("hello".to_string())),
+            5
+        );
+        assert_eq!(super::tool_value_char_count(&crate::ToolValue::Empty), 0);
+    }
+
+    #[test]
+    fn test_token_count_scans_back_when_last_message_lacks_usage() {
+        // Real shape: an assistant response carries usage, then a tool result
+        // (no usage) is appended. token_count must not collapse to a tiny
+        // approximation just because the *last* entry has no usage.
+        let usage = Usage { total_tokens: TokenCount::Actual(5000), ..Default::default() };
+        let mut assistant =
+            MessageEntry::from(ContextMessage::assistant("done", None, None, None));
+        assistant.usage = Some(usage);
+        let trailing = MessageEntry::from(ContextMessage::user("next", None)); // no usage
+        let fixture = Context::default().messages(vec![assistant, trailing]);
+        assert_eq!(fixture.token_count(), TokenCount::Actual(5000));
+    }
+
+    #[test]
+    fn test_token_count_prefers_approx_when_it_exceeds_stale_usage() {
+        // A stale, small actual usage must not hide real growth: a large
+        // trailing message (no usage) should push the reported count up.
+        let usage = Usage { total_tokens: TokenCount::Actual(10), ..Default::default() };
+        let mut assistant = MessageEntry::from(ContextMessage::assistant("ok", None, None, None));
+        assistant.usage = Some(usage);
+        let big = "x".repeat(4000); // ~1000 tokens
+        let trailing = MessageEntry::from(ContextMessage::user(big, None)); // no usage
+        let fixture = Context::default().messages(vec![assistant, trailing]);
+        match fixture.token_count() {
+            TokenCount::Actual(n) => assert!(n >= 1000, "expected >=1000 from growth, got {n}"),
+            other => panic!("expected Actual from max(actual, approx), got {other:?}"),
+        }
+    }
+
+    #[test]
     fn test_context_is_reasoning_supported_when_enabled() {
         let fixture = Context::default()
             .reasoning(crate::ReasoningConfig { enabled: Some(true), ..Default::default() });
@@ -1556,7 +1627,9 @@ mod tests {
 
     #[test]
     fn test_context_message_token_count_approx_tool_result_image() {
-        // Fixture: Tool result with image (images are not counted)
+        // Fixture: Tool result with image — images now contribute a flat
+        // estimate (IMAGE_APPROX_CHARS / 4) rather than zero, so MCP/vision
+        // results aren't invisible to compaction.
         let fixture_image = Image::new_base64("base64data".to_string(), "image/png");
         let fixture = ContextMessage::tool_result(ToolResult {
             name: crate::ToolName::new("screenshot"),
@@ -1564,17 +1637,17 @@ mod tests {
             output: crate::ToolOutput::image(fixture_image),
         });
         let actual = fixture.token_count_approx();
-        let expected = 0; // Images are not counted in token approximation
+        let expected = IMAGE_APPROX_CHARS.div_ceil(4); // = 1000
         assert_eq!(actual, expected);
     }
 
     #[test]
     fn test_context_message_token_count_approx_image() {
-        // Fixture: Image message
+        // Fixture: Image message — counted as a flat per-image estimate now.
         let fixture_image = Image::new_base64("imagedata".to_string(), "image/jpeg");
         let fixture = ContextMessage::Image(fixture_image);
         let actual = fixture.token_count_approx();
-        let expected = 0; // Image messages return 0 tokens
+        let expected = IMAGE_APPROX_CHARS.div_ceil(4); // = 1000
         assert_eq!(actual, expected);
     }
 

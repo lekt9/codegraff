@@ -4,7 +4,8 @@
 //! executes even while the crate's in-module unit-test build is blocked by
 //! unrelated pre-existing code. Proves the real public API by running it.
 
-use forge_app::redaction::{Commitment, Handle, referenced_commitments};
+use forge_app::redaction::{Commitment, Handle, RedactionVault, referenced_commitments};
+use serde_json::json;
 
 const NONCE: &[u8] = b"0123456789abcdef";
 const SECRET: &[u8] = b"AKIA_SUPER_SECRET_TOKEN_value_4242";
@@ -38,4 +39,42 @@ fn handle_pipes_data_by_reference_without_revealing_it() {
 
     // The recovered commitment still binds to the real bytes (vault open + verify).
     assert!(referenced[0].verify(SECRET, NONCE));
+}
+
+#[test]
+fn vault_reuses_a_credential_by_reference() {
+    let vault = RedactionVault::new();
+    let credential = b"sk-live-CREDENTIAL-do-not-leak";
+
+    // A secrets source seals the credential; the model only ever sees the handle.
+    let handle = vault.seal(credential, "bytes=30");
+    let token = handle.token();
+    assert!(!token.contains("CREDENTIAL"));
+
+    // The vault opens the handle back to the real bytes (binding re-verified).
+    assert_eq!(vault.open(&handle.commitment).unwrap(), credential);
+
+    // A later tool call carries the handle; the executor resolves it to the real
+    // value before the tool runs — the credential is reused without ever being
+    // revealed to the model.
+    let args = format!("curl -H 'Authorization: Bearer {}' https://api", token);
+    let resolved = vault.resolve(&args);
+    assert!(resolved.contains("Bearer sk-live-CREDENTIAL-do-not-leak"));
+    assert!(!resolved.contains("zkref:"));
+}
+
+#[test]
+fn vault_resolve_json_preserves_structure_and_leaves_unknown_handles() {
+    let vault = RedactionVault::new();
+    let handle = vault.seal(b"VALUE42", "bytes=7");
+
+    // Unknown handle (not in this vault) is left untouched.
+    let unknown = format!("zkref:sha256:{}#bytes=1", "a".repeat(64));
+    assert_eq!(vault.resolve(&unknown), unknown);
+
+    // JSON structure preserved; only the matching string leaf is resolved.
+    let args = json!({ "cmd": format!("echo {}", handle.token()), "count": 1 });
+    let resolved = vault.resolve_json(&args);
+    assert_eq!(resolved["cmd"], json!("echo VALUE42"));
+    assert_eq!(resolved["count"], json!(1));
 }

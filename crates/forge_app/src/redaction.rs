@@ -13,6 +13,10 @@
 //! This module is the pure, deterministic core. Randomness for the nonce and the
 //! vault storage/wiring into the tool executor live at the call site.
 
+use std::sync::Arc;
+
+use dashmap::DashMap;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 /// Token prefix the model sees in place of redacted data.
@@ -91,6 +95,98 @@ pub fn referenced_commitments(text: &str) -> Vec<Commitment> {
         rest = &after[digest.len()..];
     }
     out
+}
+
+struct VaultEntry {
+    nonce: Vec<u8>,
+    data: Vec<u8>,
+}
+
+/// Session-scoped vault holding the plaintext for sealed values, keyed by their
+/// commitment. The model carries only [`Handle`] tokens; the executor calls
+/// [`RedactionVault::resolve_json`] / [`RedactionVault::resolve`] to swap the
+/// tokens back to the real bytes right before a tool runs, so a sealed value
+/// flows tool -> vault -> tool and never enters the model's context. Cloning
+/// shares the same backing store (it is `Arc`-backed).
+#[derive(Default, Clone)]
+pub struct RedactionVault {
+    entries: Arc<DashMap<String, VaultEntry>>,
+}
+
+impl RedactionVault {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Seal `data` behind a handle the model can carry. `label` must be chosen
+    /// non-sensitive (e.g. byte length); a fresh random nonce makes the
+    /// commitment hiding even for a low-entropy secret.
+    pub fn seal(&self, data: &[u8], label: impl Into<String>) -> Handle {
+        let nonce = uuid::Uuid::new_v4().into_bytes();
+        let handle = Handle::seal(data, &nonce, label);
+        self.entries.insert(
+            handle.commitment.as_str().to_string(),
+            VaultEntry { nonce: nonce.to_vec(), data: data.to_vec() },
+        );
+        handle
+    }
+
+    /// Open a sealed value by its commitment, re-verifying the binding before
+    /// releasing the bytes. Returns `None` if the commitment is unknown.
+    pub fn open(&self, commitment: &Commitment) -> Option<Vec<u8>> {
+        let entry = self.entries.get(commitment.as_str())?;
+        (Commitment::new(&entry.data, &entry.nonce) == *commitment).then(|| entry.data.clone())
+    }
+
+    /// Replace every known handle token in `text` with its sealed plaintext.
+    /// Unknown handles and non-UTF-8 values are left verbatim.
+    pub fn resolve(&self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(idx) = rest.find(PREFIX) {
+            out.push_str(&rest[..idx]);
+            let after = &rest[idx + PREFIX.len()..];
+            let digest: String = after.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+            let mut consumed = digest.len();
+            if after[consumed..].starts_with('#') {
+                consumed += 1
+                    + after[consumed + 1..]
+                        .chars()
+                        .take_while(|c| {
+                            c.is_ascii_alphanumeric() || matches!(c, '=' | '.' | '_' | '-')
+                        })
+                        .count();
+            }
+            let opened = (digest.len() == DIGEST_HEX_LEN)
+                .then(|| self.open(&Commitment(digest.clone())))
+                .flatten();
+            match opened.as_deref().and_then(|b| std::str::from_utf8(b).ok()) {
+                Some(plain) => out.push_str(plain),
+                None => {
+                    out.push_str(PREFIX);
+                    out.push_str(&after[..consumed]);
+                }
+            }
+            rest = &after[consumed..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// Resolve handles inside every string leaf of a JSON value, preserving
+    /// structure — safe to run on tool-call arguments.
+    pub fn resolve_json(&self, value: &Value) -> Value {
+        match value {
+            Value::String(s) => Value::String(self.resolve(s)),
+            Value::Array(items) => {
+                Value::Array(items.iter().map(|v| self.resolve_json(v)).collect())
+            }
+            Value::Object(map) => Value::Object(
+                map.iter().map(|(k, v)| (k.clone(), self.resolve_json(v))).collect(),
+            ),
+            other => other.clone(),
+        }
+    }
 }
 
 #[cfg(test)]

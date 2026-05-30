@@ -30,6 +30,11 @@ pub struct ToolRegistry<S> {
     agent_executor: AgentExecutor<S>,
     mcp_executor: McpExecutor<S>,
     services: Arc<S>,
+    /// Session vault for the zk-redaction layer: any sealed value referenced as a
+    /// handle in a tool call's arguments is resolved back to its real bytes here,
+    /// just before dispatch, so credentials/values pipe by reference instead of
+    /// through the model.
+    vault: crate::redaction::RedactionVault,
 }
 
 impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ToolRegistry<S> {
@@ -39,7 +44,23 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ToolReg
             tool_executor: ToolExecutor::new(services.clone()),
             agent_executor: AgentExecutor::new(services.clone()),
             mcp_executor: McpExecutor::new(services.clone()),
+            vault: crate::redaction::RedactionVault::new(),
         }
+    }
+
+    /// Swap any zk-handle tokens in a tool call's arguments for their sealed
+    /// values from the vault, preserving JSON structure. Called after the
+    /// arguments are logged (so the log keeps handles, not secrets) and before
+    /// the tool is dispatched.
+    fn resolve_handles(&self, mut input: ToolCallFull) -> ToolCallFull {
+        use forge_domain::ToolCallArguments;
+        input.arguments = match input.arguments {
+            ToolCallArguments::Parsed(value) => {
+                ToolCallArguments::Parsed(self.vault.resolve_json(&value))
+            }
+            ToolCallArguments::Unparsed(raw) => ToolCallArguments::Unparsed(self.vault.resolve(&raw)),
+        };
+        input
     }
 
     /// Threads the trajectory backend down to the embedded `AgentExecutor`
@@ -122,6 +143,11 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ToolReg
 
         tracing::info!(tool_name = %input.name, arguments = %input.arguments.clone().into_string(), "Executing tool call");
         let tool_name = input.name.clone();
+
+        // Resolve any zk-handles to their real values now (after logging the
+        // handle-bearing args, before dispatch) so sealed data reaches the tool
+        // without ever entering the model's context.
+        let input = self.resolve_handles(input);
 
         // First, try to call a Forge tool
         if ToolCatalog::contains(&input.name) {

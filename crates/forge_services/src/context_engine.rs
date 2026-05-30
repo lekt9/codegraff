@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use forge_app::{CommandInfra, EnvironmentInfra, FileReaderInfra, WalkerInfra, WorkspaceService};
+use forge_app::{
+    CommandInfra, EnvironmentInfra, FileReaderInfra, KVStore, WalkerInfra, WorkspaceService,
+};
 use forge_domain::{
     AuthCredential, AuthDetails, ProviderId, ProviderRepository, SyncProgress, UserId, WorkspaceId,
     WorkspaceIndexRepository,
@@ -15,6 +17,55 @@ use tracing::info;
 
 use crate::fd::FileDiscovery;
 use crate::sync::{WorkspaceSyncEngine, canonicalize_path};
+
+/// Content-addressed cache key for semantic-search results.
+///
+/// The key folds in the workspace's index version (`node_count` +
+/// `last_updated`), so re-indexing the workspace changes the key and a stale
+/// result is never served. This is the exact, content-addressed half of memory
+/// guarding the fuzzy (semantic) recall it memoizes.
+#[derive(Hash)]
+struct SemSearchCacheKey<'a> {
+    namespace: &'static str,
+    workspace_id: &'a WorkspaceId,
+    query: &'a str,
+    use_case: &'a str,
+    limit: Option<usize>,
+    top_k: Option<u32>,
+    starts_with: Option<&'a str>,
+    ends_with: Option<&'a [String]>,
+    node_count: Option<u64>,
+    last_updated_ms: Option<i64>,
+}
+
+impl<'a> SemSearchCacheKey<'a> {
+    fn new(
+        workspace: &'a forge_domain::WorkspaceInfo,
+        params: &'a forge_domain::SearchParams<'a>,
+    ) -> Self {
+        Self {
+            namespace: "codegraff.sem_search.v1",
+            workspace_id: &workspace.workspace_id,
+            query: params.query,
+            use_case: params.use_case.as_str(),
+            limit: params.limit,
+            top_k: params.top_k,
+            starts_with: params.starts_with.as_deref(),
+            ends_with: params.ends_with.as_deref(),
+            node_count: workspace.node_count,
+            last_updated_ms: workspace.last_updated.map(|t| t.timestamp_millis()),
+        }
+    }
+
+    /// Deterministic content address for this key (stable across processes, so a
+    /// disk-backed cache resolves the same query+index to the same entry).
+    fn stable_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.hash(&mut hasher);
+        hasher.finish()
+    }
+}
 
 /// Service for indexing workspaces and performing semantic search.
 ///
@@ -222,6 +273,7 @@ impl<
         + EnvironmentInfra<Config = forge_config::ForgeConfig>
         + CommandInfra
         + WalkerInfra
+        + KVStore
         + 'static,
     D: FileDiscovery + 'static,
 > WorkspaceService for ForgeWorkspaceService<F, D>
@@ -263,6 +315,18 @@ impl<
             .await?
             .ok_or(forge_domain::Error::WorkspaceNotFound)?;
 
+        // Memoize the semantic (fuzzy) recall under a content-addressed key whose
+        // hash folds in the workspace index version, so a re-indexed workspace
+        // busts the cache instead of serving a stale result.
+        let cache_key = SemSearchCacheKey::new(&workspace, &params).stable_key();
+        if let Ok(Some(cached)) = self
+            .infra
+            .cache_get::<u64, Vec<forge_domain::Node>>(&cache_key)
+            .await
+        {
+            return Ok(cached);
+        }
+
         let search_query =
             forge_domain::CodeBase::new(user_id, workspace.workspace_id.clone(), params);
 
@@ -271,6 +335,9 @@ impl<
             .search(&search_query, &token)
             .await
             .context("Failed to search")?;
+
+        // Best-effort memoize; a cache failure must never break search.
+        let _ = self.infra.cache_set(&cache_key, &results).await;
 
         Ok(results)
     }
@@ -419,5 +486,61 @@ impl<
         } else {
             Err(forge_domain::Error::WorkspaceAlreadyInitialized(workspace_id).into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use forge_domain::WorkspaceId;
+    use pretty_assertions::{assert_eq, assert_ne};
+
+    use super::SemSearchCacheKey;
+
+    fn key<'a>(
+        ws: &'a WorkspaceId,
+        query: &'a str,
+        node_count: Option<u64>,
+        last_updated_ms: Option<i64>,
+    ) -> SemSearchCacheKey<'a> {
+        SemSearchCacheKey {
+            namespace: "codegraff.sem_search.v1",
+            workspace_id: ws,
+            query,
+            use_case: "search",
+            limit: Some(10),
+            top_k: Some(5),
+            starts_with: None,
+            ends_with: None,
+            node_count,
+            last_updated_ms,
+        }
+    }
+
+    #[test]
+    fn test_sem_cache_key_is_deterministic() {
+        let ws = WorkspaceId::generate();
+        let actual = key(&ws, "find the parser", Some(100), Some(1_000)).stable_key();
+        let expected = key(&ws, "find the parser", Some(100), Some(1_000)).stable_key();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_sem_cache_key_busts_when_index_reindexed() {
+        let ws = WorkspaceId::generate();
+        let before = key(&ws, "find the parser", Some(100), Some(1_000)).stable_key();
+        // Workspace re-indexed: last_updated advances -> different key.
+        let after_touch = key(&ws, "find the parser", Some(100), Some(2_000)).stable_key();
+        // Workspace grew: node_count changes -> different key.
+        let after_grow = key(&ws, "find the parser", Some(101), Some(1_000)).stable_key();
+        assert_ne!(before, after_touch);
+        assert_ne!(before, after_grow);
+    }
+
+    #[test]
+    fn test_sem_cache_key_differs_by_query() {
+        let ws = WorkspaceId::generate();
+        let actual = key(&ws, "find the parser", Some(100), Some(1_000)).stable_key();
+        let other = key(&ws, "find the lexer", Some(100), Some(1_000)).stable_key();
+        assert_ne!(actual, other);
     }
 }

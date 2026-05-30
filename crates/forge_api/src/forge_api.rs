@@ -178,6 +178,10 @@ impl<
             .with_broadcast(self.trajectory_hub.sender()),
         );
 
+        // Client-side trajectory uploader -> data.codegraff.com. Idempotent;
+        // gated by GRAFF_TRAJECTORY_ENDPOINT + GRAFF_TRACK opt-out + CI-off.
+        forge_app::TrajectoryUploader::spawn(&self.trajectory_hub);
+
         // Also thread the raw repo so AgentExecutor (issue #33) can build
         // child recorders when subagents are dispatched. Without this,
         // /trace only sees the parent agent's tool calls; with it, every

@@ -68,6 +68,9 @@ pub struct ChatRequestJs {
 #[napi]
 pub struct GraffApi {
     inner: Arc<dyn API>,
+    // Opt-in OTLP telemetry for SDK consumers (enabled via
+    // OTEL_EXPORTER_OTLP_ENDPOINT). Flushes pending spans/metrics on drop.
+    _otel: forge_tracker::TelemetryGuard,
 }
 
 #[napi]
@@ -80,8 +83,9 @@ impl GraffApi {
         ensure_crypto();
         let cwd = PathBuf::from(cwd);
         let config = ForgeConfig::read().map_err(|e| err(format!("ForgeConfig::read: {e:?}")))?;
+        let _otel = forge_tracker::init_telemetry_once();
         let api: Arc<dyn API> = Arc::new(ForgeAPI::init(cwd, config));
-        Ok(GraffApi { inner: api })
+        Ok(GraffApi { inner: api, _otel })
     }
 
     /// Set or replace the API key credential for a provider — the BYOK entrypoint.

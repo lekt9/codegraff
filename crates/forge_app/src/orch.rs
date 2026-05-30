@@ -8,6 +8,7 @@ use forge_domain::{Agent, *};
 use forge_template::Element;
 use futures::future::join_all;
 use tokio::sync::Notify;
+use tracing::Instrument;
 
 use crate::agent::AgentService;
 use crate::trajectory_recorder::TrajectoryRecorder;
@@ -425,6 +426,21 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
                 .handle(&request_event, &mut self.conversation)
                 .await?;
 
+            // GenAI/OTel: a span around the model request (exported only when
+            // OTLP telemetry is enabled). Usage attributes are filled in once the
+            // response arrives; the span stays open until then so its duration
+            // reflects request latency.
+            let gen_ai_span = tracing::info_span!(
+                "gen_ai.chat",
+                gen_ai.operation.name = "chat",
+                gen_ai.request.model = %model_id,
+                gen_ai.usage.input_tokens = tracing::field::Empty,
+                gen_ai.usage.output_tokens = tracing::field::Empty,
+                gen_ai.usage.total_tokens = tracing::field::Empty,
+                gen_ai.usage.cost = tracing::field::Empty,
+                gen_ai.response.finish_reasons = tracing::field::Empty,
+            );
+            let gen_ai_start = std::time::Instant::now();
             let message = crate::retry::retry_with_config(
                 &self.config.clone().retry.unwrap_or_default(),
                 || {
@@ -453,6 +469,7 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
                     }
                 }),
             )
+            .instrument(gen_ai_span.clone())
             .await;
             // Trajectory: capture model API failures (after all retries
             // exhausted) so /trace shows why the run halted. The recorder is
@@ -486,6 +503,32 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
                     return Err(err);
                 }
             };
+
+            // GenAI/OTel: enrich the request span with response usage and record
+            // per-response metrics (token usage, duration, cost). All no-ops
+            // unless OTLP telemetry is enabled.
+            let gen_ai_elapsed = gen_ai_start.elapsed();
+            gen_ai_span.record("gen_ai.usage.input_tokens", *message.usage.prompt_tokens as i64);
+            gen_ai_span.record(
+                "gen_ai.usage.output_tokens",
+                *message.usage.completion_tokens as i64,
+            );
+            gen_ai_span.record("gen_ai.usage.total_tokens", *message.usage.total_tokens as i64);
+            if let Some(cost) = message.usage.cost {
+                gen_ai_span.record("gen_ai.usage.cost", cost);
+            }
+            gen_ai_span.record(
+                "gen_ai.response.finish_reasons",
+                tracing::field::debug(&message.finish_reason),
+            );
+            drop(gen_ai_span);
+            forge_tracker::record_chat_response(
+                &model_id.to_string(),
+                *message.usage.prompt_tokens as u64,
+                *message.usage.completion_tokens as u64,
+                message.usage.cost,
+                gen_ai_elapsed,
+            );
 
             // Fire the Response lifecycle event
             let response_event = LifecycleEvent::Response(EventData::new(

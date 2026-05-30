@@ -566,6 +566,9 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
                     result?;
                 }
             }
+            // Drain in-flight trajectory uploads before the one-shot process
+            // exits, else the detached POST is cancelled by runtime teardown.
+            forge_app::TrajectoryUploader::flush().await;
             return Ok(());
         }
 

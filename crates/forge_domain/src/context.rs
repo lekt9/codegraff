@@ -651,18 +651,20 @@ impl Context {
         // report below the approximation, since tool results appended after that
         // usage snapshot aren't reflected in it (otherwise an MCP-heavy context
         // can grow unbounded without ever crossing the compaction threshold).
-        let last_actual = self
-            .messages
-            .iter()
-            .rev()
-            .find_map(|entry| entry.usage)
-            .map(|usage| usage.total_tokens);
+        // Skip cost-only frames (e.g. WebSocket `ping` events that carry only a
+        // cost and a zero `total_tokens`): they must not shadow the real
+        // `response.completed` usage, or the whole conversation collapses to the
+        // undercounting approximation and never crosses the compaction threshold.
+        let last_actual = self.messages.iter().rev().find_map(|entry| {
+            match entry.usage.map(|usage| usage.total_tokens) {
+                Some(TokenCount::Actual(actual)) if actual > 0 => Some(actual),
+                _ => None,
+            }
+        });
 
         match last_actual {
-            Some(TokenCount::Actual(actual)) if actual > 0 => {
-                TokenCount::Actual(actual.max(approx))
-            }
-            _ => TokenCount::Approx(approx),
+            Some(actual) => TokenCount::Actual(actual.max(approx)),
+            None => TokenCount::Approx(approx),
         }
     }
 
@@ -1176,6 +1178,49 @@ mod tests {
         let trailing = MessageEntry::from(ContextMessage::user("next", None)); // no usage
         let fixture = Context::default().messages(vec![assistant, trailing]);
         assert_eq!(fixture.token_count(), TokenCount::Actual(5000));
+    }
+
+    /// Regression: the GRAFF gateway emits cost-only `Ping { cost }` frames that
+    /// websocket.rs turns into an assistant message carrying
+    /// `Usage { cost: Some(..), ..Default::default() }`, whose `total_tokens`
+    /// defaults to `TokenCount::Actual(0)`. Because that ping is the *most
+    /// recent* usage-bearing entry, the `find_map(rev)` scan in `token_count`
+    /// lets the zero-token ping shadow the real `response.completed` usage and
+    /// collapse the whole context to the tiny char-approximation -- so the
+    /// conversation never crosses the compaction threshold and eventually blows
+    /// the model context window (context_length_exceeded on gpt-5.5). A later
+    /// cost-only ping must NOT erase a real provider token count.
+    #[test]
+    fn test_cost_only_usage_does_not_shadow_real_token_count() {
+        // A real assistant response reports 500k tokens.
+        let real_usage =
+            Usage { total_tokens: TokenCount::Actual(500_000), ..Default::default() };
+        let mut assistant =
+            MessageEntry::from(ContextMessage::assistant("big response", None, None, None));
+        assistant.usage = Some(real_usage);
+
+        // A later cost-only ping carries usage but zero tokens (the bug source):
+        // mirrors `Usage { cost: Some(cost), ..Default::default() }` from the
+        // websocket transport, where total_tokens defaults to Actual(0).
+        let ping_usage = Usage {
+            total_tokens: TokenCount::Actual(0),
+            cost: Some(0.01),
+            ..Default::default()
+        };
+        let mut ping = MessageEntry::from(ContextMessage::assistant("", None, None, None));
+        ping.usage = Some(ping_usage);
+
+        let fixture = Context::default().messages(vec![assistant, ping]);
+
+        // The zero-token ping appended AFTER the real usage must not collapse the
+        // count to the approximation; the real 500k must still be reported.
+        match fixture.token_count() {
+            TokenCount::Actual(n) => assert!(
+                n >= 500_000,
+                "cost-only ping shadowed real usage: got {n}, expected >= 500_000"
+            ),
+            other => panic!("expected Actual real token count, got {other:?}"),
+        }
     }
 
     #[test]

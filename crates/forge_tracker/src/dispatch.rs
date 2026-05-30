@@ -23,7 +23,10 @@ const VERSION: &str = match option_env!("APP_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
-const TRACKING_ENV_VAR_NAME: &str = "FORGE_TRACKER";
+const TRACKING_ENV_VAR_NAME: &str = "GRAFF_TRACK";
+/// Legacy opt-out var (pre-rebrand). Still honored so existing
+/// `FORGE_TRACKER=false` opt-outs keep working.
+const TRACKING_ENV_VAR_LEGACY: &str = "FORGE_TRACKER";
 
 // Cached system information that doesn't change during application lifetime
 static CACHED_CORES: LazyLock<usize> = LazyLock::new(|| System::physical_core_count().unwrap_or(0));
@@ -153,9 +156,14 @@ impl Tracker {
 }
 
 fn tracking_enabled() -> bool {
-    std::env::var(TRACKING_ENV_VAR_NAME)
-        .map(|value| !value.eq_ignore_ascii_case("false"))
-        .unwrap_or(true)
+    // Default on; disabled if EITHER the current `GRAFF_TRACK` or the legacy
+    // `FORGE_TRACKER` is set to a falsey value.
+    fn is_off(name: &str) -> bool {
+        std::env::var(name)
+            .map(|value| value.eq_ignore_ascii_case("false"))
+            .unwrap_or(false)
+    }
+    !(is_off(TRACKING_ENV_VAR_NAME) || is_off(TRACKING_ENV_VAR_LEGACY))
 }
 
 // Generates a random client ID

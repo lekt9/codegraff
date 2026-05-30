@@ -20,6 +20,7 @@ mod operation;
 mod orch;
 #[cfg(test)]
 mod orch_spec;
+pub mod redaction;
 mod retry;
 mod search_dedup;
 mod services;

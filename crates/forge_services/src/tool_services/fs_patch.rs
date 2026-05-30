@@ -142,6 +142,10 @@ enum Error {
     #[error("Could not find swap target text: {0}")]
     NoSwapTarget(String),
     #[error(
+        "Replacement is a no-op: the new text is identical to the matched text '{0}', so the patch would change nothing. Revise the patch (or read the file again if you expected a difference)."
+    )]
+    NoOpReplace(String),
+    #[error(
         "Multiple matches found for search text: '{0}'. Either provide a more specific search pattern or use replace_all to replace all occurrences."
     )]
     MultipleMatches(String),
@@ -218,6 +222,17 @@ fn apply_replacement(
         let needle = haystack
             .get(patch.start..patch.end())
             .ok_or_else(|| Error::RangeOutOfBounds(patch.start, patch.end(), haystack.len()))?;
+
+        // A replace whose new text equals the matched text produces no effect.
+        // Fail honestly instead of writing identical content and reporting
+        // success, so the caller does not consume a turn on a phantom change.
+        if matches!(
+            operation,
+            PatchOperation::Replace | PatchOperation::ReplaceAll
+        ) && needle == normalized_content
+        {
+            return Err(Error::NoOpReplace(needle.to_string()));
+        }
 
         // Apply the operation based on its type
         match operation {
@@ -565,6 +580,38 @@ mod tests {
         let range = super::Range::from_search_match(source, &search_match);
         let actual = &source[range.start..range.end()];
         let expected = "line2";
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_apply_replacement_rejects_noop_replace() {
+        let haystack = "alpha beta gamma".to_string();
+        let range = super::Range::find_exact(&haystack, "beta");
+
+        let actual = super::apply_replacement(haystack, range, &PatchOperation::Replace, "beta");
+
+        assert!(matches!(actual, Err(super::Error::NoOpReplace(_))));
+    }
+
+    #[test]
+    fn test_apply_replacement_rejects_noop_replace_all() {
+        let haystack = "foo foo foo".to_string();
+        let range = super::Range::find_exact(&haystack, "foo");
+
+        let actual = super::apply_replacement(haystack, range, &PatchOperation::ReplaceAll, "foo");
+
+        assert!(matches!(actual, Err(super::Error::NoOpReplace(_))));
+    }
+
+    #[test]
+    fn test_apply_replacement_allows_real_replace() {
+        let haystack = "alpha beta gamma".to_string();
+        let range = super::Range::find_exact(&haystack, "beta");
+
+        let actual =
+            super::apply_replacement(haystack, range, &PatchOperation::Replace, "BETA").unwrap();
+        let expected = "alpha BETA gamma";
 
         assert_eq!(actual, expected);
     }

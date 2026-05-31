@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterator, Optional
 
 from codegraff._native import GraffApi, ChatStreamHandle, version as _native_version
+from codegraff._validation import validate
 
 __all__ = ["Graff", "GraffSession", "Sandbox", "version"]
 
@@ -43,6 +44,7 @@ class Graff:
         model: Optional[str] = None,
         max_tokens: Optional[int] = None,
     ):
+        validate("init", {"cwd": cwd, "provider": provider, "api_key": api_key, "model": model, "max_tokens": max_tokens})
         if api_key and not provider:
             raise ValueError("provider is required when api_key is supplied")
 
@@ -66,6 +68,7 @@ class Graff:
         model: Optional[str] = None,
     ) -> Iterator[AgentEvent]:
         """Run a chat turn. Yields AgentEvent objects."""
+        validate("chat", {"prompt": prompt, "conversation_id": conversation_id, "model": model})
         handle = self._api.chat(prompt, conversation_id, model)
         yield AgentEvent(type="ConversationStarted", data={"conversationId": handle.conversation_id})
         while True:

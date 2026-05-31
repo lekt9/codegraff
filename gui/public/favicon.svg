@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="Codegraff">
+  <rect width="512" height="512" rx="116" fill="#16140f"/>
+  <path d="M160 348 300 250 360 140" fill="none" stroke="#e8a33d" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="160" cy="348" r="42" fill="#e8a33d"/>
+  <circle cx="300" cy="250" r="46" fill="#e8a33d"/>
+  <circle cx="360" cy="140" r="42" fill="#e8a33d"/>
+</svg>

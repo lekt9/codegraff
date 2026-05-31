@@ -1,0 +1,319 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type { PanelImperativeHandle } from "react-resizable-panels";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import {
+  ArrowLeftIcon,
+  LoaderCircle,
+  MoonIcon,
+  PanelLeftIcon,
+  PenSquare,
+  SunIcon,
+} from "lucide-react";
+
+import { NewChatTrigger } from "../components/NewChatTrigger";
+import { GeneralSettingsPane } from "../components/general-settings/GeneralSettingsPane";
+import { ProvidersSettingsPane } from "../components/providers-settings/ProvidersSettingsPane";
+import { ProjectSidebar } from "../components/ProjectSidebar";
+import { WorkspaceBoard } from "../components/workspace-board/WorkspaceBoard";
+import { Button } from "../components/ui/Button";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "../components/ui/Resizable";
+import { SidebarProvider, useSidebar } from "../components/ui/Sidebar";
+import { TooltipProvider } from "../components/ui/Tooltip";
+import { useThemeStore } from "./themeStore";
+import { SidebarVisibilityContext } from "./sidebarVisibilityContext";
+import { useSessionStore } from "../hooks/useSession";
+import { SessionProvider } from "./SessionProvider";
+import { SettingsNavigationProvider } from "./settingsNavigation";
+import {
+  DEFAULT_SIDEBAR_WIDTH,
+  MAX_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+} from "./constants/layout";
+import type {
+  AppSidebarControlProps,
+  SettingsSection,
+} from "./types/app";
+
+function AppThemeToggle({
+  isDarkTheme,
+  onToggleTheme,
+}: {
+  isDarkTheme: boolean;
+  onToggleTheme: () => void;
+}) {
+  const label = isDarkTheme ? "Switch to light mode" : "Switch to dark mode";
+
+  return (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      aria-label={label}
+      title={label}
+      className="absolute right-3 top-2 z-20"
+      onClick={onToggleTheme}
+    >
+      {isDarkTheme ? (
+        <SunIcon strokeWidth={2} className="size-3.5" />
+      ) : (
+        <MoonIcon strokeWidth={2} className="size-3.5" />
+      )}
+      <span className="sr-only">{label}</span>
+    </Button>
+  );
+}
+
+function AppSidebarControl({
+  isFullscreen,
+  isSidebarVisible,
+  isSettingsViewOpen,
+  onExitSettings,
+  onToggleDesktopSidebar,
+}: AppSidebarControlProps) {
+  const { toggleSidebar } = useSidebar();
+  const controlPositionClass = isFullscreen ? "left-3" : "left-20";
+
+  if (isSettingsViewOpen) {
+    return (
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Back"
+        className={`absolute top-2 z-20 ${controlPositionClass}`}
+        onClick={onExitSettings}
+      >
+        <ArrowLeftIcon strokeWidth={2} className="size-3.5" />
+        <span className="sr-only">Back</span>
+      </Button>
+    );
+  }
+
+  return (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      aria-label={isSidebarVisible ? "Hide sidebar" : "Show sidebar"}
+      className={`absolute top-2 z-20 ${controlPositionClass}`}
+      onClick={() => {
+        toggleSidebar();
+        onToggleDesktopSidebar();
+      }}
+    >
+      <PanelLeftIcon strokeWidth={2} className="size-3.5" />
+      <span className="sr-only">
+        {isSidebarVisible ? "Hide sidebar" : "Show sidebar"}
+      </span>
+    </Button>
+  );
+}
+
+function AppShell() {
+  const isDarkTheme = useThemeStore((state) => state.mode === "dark");
+  const toggleTheme = useThemeStore((state) => state.toggleMode);
+  const isSessionBootstrapped = useSessionStore(
+    (state) => state.isBootstrapped,
+  );
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isDesktopSidebarVisible, setIsDesktopSidebarVisible] = useState(true);
+  const [isSettingsViewOpen, setIsSettingsViewOpen] = useState(false);
+  const [selectedSettingsSection, setSelectedSettingsSection] =
+    useState<SettingsSection>("general");
+  const sidebarPanelRef = useRef<PanelImperativeHandle | null>(null);
+  const openProvidersSettings = useCallback(() => {
+    setIsDesktopSidebarVisible(true);
+    setSelectedSettingsSection("providers");
+    setIsSettingsViewOpen(true);
+  }, []);
+  const settingsNavigation = useMemo(
+    () => ({ openProviderSettings: openProvidersSettings }),
+    [openProvidersSettings],
+  );
+
+  useEffect(() => {
+    const appWindow = getCurrentWindow();
+    let isMounted = true;
+    let unlistenResize: (() => void) | null = null;
+    let unlistenFocus: (() => void) | null = null;
+
+    const syncFullscreenState = () => {
+      void appWindow.isFullscreen().then((nextIsFullscreen) => {
+        if (isMounted) {
+          setIsFullscreen(nextIsFullscreen);
+        }
+      });
+    };
+
+    syncFullscreenState();
+    void appWindow.onResized(syncFullscreenState).then((unlisten) => {
+      if (isMounted) {
+        unlistenResize = unlisten;
+        return;
+      }
+      unlisten();
+    });
+    void appWindow.onFocusChanged(syncFullscreenState).then((unlisten) => {
+      if (isMounted) {
+        unlistenFocus = unlisten;
+        return;
+      }
+      unlisten();
+    });
+
+    return () => {
+      isMounted = false;
+      unlistenResize?.();
+      unlistenFocus?.();
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const panel = sidebarPanelRef.current;
+    if (panel == null) {
+      return;
+    }
+
+    if (isDesktopSidebarVisible) {
+      panel.expand();
+      return;
+    }
+
+    panel.collapse();
+  }, [isDesktopSidebarVisible]);
+
+  if (!isSessionBootstrapped) {
+    return (
+      <main className="app-shell relative flex h-screen w-full items-center justify-center overflow-hidden bg-background">
+        <LoaderCircle
+          aria-hidden="true"
+          className="size-5 animate-spin text-muted-foreground/70"
+          strokeWidth={2}
+        />
+      </main>
+    );
+  }
+
+  return (
+    <TooltipProvider>
+      <SidebarProvider className="min-h-screen bg-background">
+        <main className="app-shell relative flex h-screen w-full overflow-hidden bg-background">
+          <AppThemeToggle
+            isDarkTheme={isDarkTheme}
+            onToggleTheme={toggleTheme}
+          />
+          <AppSidebarControl
+            isFullscreen={isFullscreen}
+            isSidebarVisible={isDesktopSidebarVisible}
+            isSettingsViewOpen={isSettingsViewOpen}
+            onExitSettings={() => {
+              setIsSettingsViewOpen(false);
+            }}
+            onToggleDesktopSidebar={() => {
+              setIsDesktopSidebarVisible((current) => {
+                const nextIsVisible = !current;
+                if (!nextIsVisible) {
+                  setIsSettingsViewOpen(false);
+                }
+                return nextIsVisible;
+              });
+            }}
+          />
+          {!isDesktopSidebarVisible && !isSettingsViewOpen ? (
+            <NewChatTrigger>
+              {({ isBusy, openNewChat }) => (
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="New chat"
+                  className={`absolute top-2 z-20 ${isFullscreen ? "left-11" : "left-28"}`}
+                  disabled={isBusy}
+                  onClick={openNewChat}
+                >
+                  <PenSquare strokeWidth={2} className="size-3.5" />
+                  <span className="sr-only">New chat</span>
+                </Button>
+              )}
+            </NewChatTrigger>
+          ) : null}
+          <ResizablePanelGroup orientation="horizontal">
+            <ResizablePanel
+              id="sidebar-panel"
+              panelRef={sidebarPanelRef}
+              defaultSize={DEFAULT_SIDEBAR_WIDTH}
+              minSize={MIN_SIDEBAR_WIDTH}
+              maxSize={MAX_SIDEBAR_WIDTH}
+              collapsible
+              collapsedSize={0}
+              groupResizeBehavior="preserve-pixel-size"
+              className="overflow-hidden"
+              onResize={(size) => {
+                const nextIsVisible = size.inPixels > 0;
+                if (!nextIsVisible) {
+                  setIsSettingsViewOpen(false);
+                }
+                setIsDesktopSidebarVisible((current) =>
+                  current === nextIsVisible ? current : nextIsVisible,
+                );
+              }}
+            >
+              <ProjectSidebar
+                isSettingsViewOpen={isSettingsViewOpen}
+                selectedSettingsSection={selectedSettingsSection}
+                onOpenSettings={() => {
+                  setIsDesktopSidebarVisible(true);
+                  setIsSettingsViewOpen(true);
+                }}
+                onSelectSettingsSection={setSelectedSettingsSection}
+              />
+            </ResizablePanel>
+            <ResizableHandle
+              className={
+                isDesktopSidebarVisible && !isSettingsViewOpen
+                  ? "bg-transparent after:w-2 hover:after:bg-border/80"
+                  : "w-0 bg-transparent after:hidden pointer-events-none"
+              }
+            />
+            <ResizablePanel id="chat-panel">
+              <section className="flex h-full min-w-0 flex-1 overflow-hidden">
+                {isSettingsViewOpen ? (
+                  selectedSettingsSection === "providers" ? (
+                    <ProvidersSettingsPane />
+                  ) : (
+                    <GeneralSettingsPane />
+                  )
+                ) : (
+                  <SettingsNavigationProvider value={settingsNavigation}>
+                    <SidebarVisibilityContext.Provider
+                      value={isDesktopSidebarVisible}
+                    >
+                      <WorkspaceBoard />
+                    </SidebarVisibilityContext.Provider>
+                  </SettingsNavigationProvider>
+                )}
+              </section>
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        </main>
+      </SidebarProvider>
+    </TooltipProvider>
+  );
+}
+
+function App() {
+  return (
+    <SessionProvider>
+      <AppShell />
+    </SessionProvider>
+  );
+}
+
+export default App;

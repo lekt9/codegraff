@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use proc_macro::TokenStream;
 use quote::{ToTokens, quote};
 use syn::{DeriveInput, Expr, ExprLit, Lit, parse_macro_input};
@@ -32,11 +34,13 @@ pub fn derive_description(input: TokenStream) -> TokenStream {
 
     // If we have a description file, read it at compile time
     let doc_string = if let Some(file_path) = description_file {
-        std::fs::read_to_string(&file_path)
+        let resolved_path = resolve_description_path(&file_path);
+        std::fs::read_to_string(&resolved_path)
             .unwrap_or_else(|e| {
                 panic!(
                     "Failed to read tool description file '{}': {}",
-                    file_path, e
+                    resolved_path.display(),
+                    e
                 )
             })
             .trim()
@@ -82,4 +86,25 @@ pub fn derive_description(input: TokenStream) -> TokenStream {
     };
 
     expanded.into()
+}
+
+fn resolve_description_path(file_path: &str) -> PathBuf {
+    let path = Path::new(file_path);
+    if path.exists() {
+        return path.to_path_buf();
+    }
+
+    if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {
+        let manifest_path = Path::new(&manifest_dir);
+        let mut current = Some(manifest_path);
+        while let Some(dir) = current {
+            let candidate = dir.join(file_path);
+            if candidate.exists() {
+                return candidate;
+            }
+            current = dir.parent();
+        }
+    }
+
+    path.to_path_buf()
 }

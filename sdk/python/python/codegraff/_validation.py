@@ -6,11 +6,11 @@ imported, we fall back to a minimal check so validation never becomes a *new*
 hard failure. We only read the pass/fail result — the original option values
 reach the native layer unchanged (no coercion, no mutation).
 
-dhi ships native wheels for cp39-cp314 (incl. free-threaded cp313t/cp314t); the
-native build (>=1.3.2) matches Pydantic on the type checks we use. A pure-Python
-fallback is only used where no native wheel exists (e.g. Windows) and is looser
-on ``Optional[...]`` fields. One residual quirk in either build: a fractional
-float (e.g. 1.5) is accepted for an int field, so we don't rely on that.
+dhi ships native wheels for cp39-cp314 (incl. free-threaded cp313t/cp314t). The
+native build (>=1.3.3) matches Pydantic on the type checks we use and, on a
+free-threaded interpreter, no longer re-enables the GIL. A pure-Python fallback
+is only used where no native wheel exists (e.g. Windows) and is looser on
+``Optional[...]`` fields.
 """
 
 # Keep these annotations as real objects (no `from __future__ import annotations`).

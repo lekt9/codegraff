@@ -62,6 +62,16 @@ pub struct ChatRequestJs {
     /// Optional per-request model override (e.g. `"claude-opus-4-7"`). Must
     /// belong to the agent's authenticated provider or chat will fail.
     pub model: Option<String>,
+    /// Optional per-request system-prompt override (raw handlebars template
+    /// string). Replaces the agent's default system prompt for THIS run only;
+    /// when unset, default behaviour is untouched. Applies on a fresh
+    /// conversation (the first time the system message is rendered).
+    pub system_prompt_override: Option<String>,
+    /// Optional per-request custom rules, appended to the agent's rules in the
+    /// rendered system prompt.
+    pub custom_rules_override: Option<String>,
+    /// Optional per-request sampling temperature (0.0-2.0).
+    pub temperature: Option<f64>,
 }
 
 /// Handle to an embedded ForgeAPI instance.
@@ -218,6 +228,15 @@ impl GraffApi {
         let mut chat_req = ChatRequest::new(event, conversation_id);
         if let Some(model_str) = req.model {
             chat_req.model_override = Some(ModelId::new(model_str));
+        }
+        if let Some(sp) = req.system_prompt_override {
+            chat_req.system_prompt_override = Some(sp);
+        }
+        if let Some(rules) = req.custom_rules_override {
+            chat_req.custom_rules_override = Some(rules);
+        }
+        if let Some(temp) = req.temperature {
+            chat_req.temperature_override = Some(temp as f32);
         }
 
         let stream = self.inner.chat(chat_req).await.map_err(map_err)?;

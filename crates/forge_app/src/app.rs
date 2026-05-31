@@ -179,6 +179,28 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ForgeAp
             agent
         };
 
+        // Per-request agent overrides carried on the ChatRequest (SDK only).
+        // Every field defaults to `None`, and the CLI/REPL builds its
+        // ChatRequest via `ChatRequest::new`, which never sets them — so the
+        // default agent behaviour is byte-for-byte unchanged. Applied after the
+        // model override so an SDK caller can reshape the agent for a single
+        // chat without touching on-disk config or the active agent.
+        let agent = match chat.system_prompt_override.clone() {
+            Some(prompt) => agent.system_prompt(Template::new(prompt)),
+            None => agent,
+        };
+        let agent = match chat.custom_rules_override.clone() {
+            Some(rules) => agent.custom_rules(rules),
+            None => agent,
+        };
+        let agent = match chat.temperature_override {
+            Some(value) => agent.temperature(
+                Temperature::new(value)
+                    .map_err(|e| anyhow::anyhow!("invalid temperature_override: {e}"))?,
+            ),
+            None => agent,
+        };
+
         let selected_model = models.iter().find(|model| model.id == agent.model);
         let agent = agent.compaction_threshold(selected_model);
         let agent = hydrate_verbosity_from_model(agent, selected_model);

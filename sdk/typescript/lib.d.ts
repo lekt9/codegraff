@@ -21,18 +21,42 @@ export interface RunAgentOptions {
   conversationId?: string;
   /** Optional per-request model override. Must belong to the agent's authenticated provider. */
   model?: string;
+  /** Override the agent's system prompt for this run (raw handlebars template
+   *  string). Replaces the default prompt entirely; unset = default behaviour.
+   *  Applies on a fresh conversation (when the system message is first built). */
+  systemPrompt?: string;
+  /** Extra rules appended to the agent's rules in the rendered system prompt. */
+  customRules?: string;
+  /** Sampling temperature (0.0-2.0) for this run. */
+  temperature?: number;
 }
 
 export interface GraffSessionOptions {
   cwd?: string;
   conversationId?: string;
   model?: string;
+  /** Override the agent's system prompt for the session (raw handlebars
+   *  template string). Applies when the conversation's system message is first
+   *  built (i.e. the first turn). Unset = default behaviour. */
+  systemPrompt?: string;
+  /** Extra rules appended to the agent's rules in the rendered system prompt. */
+  customRules?: string;
+  /** Sampling temperature (0.0-2.0) for the session. */
+  temperature?: number;
 }
 
 export interface ChatOptions {
   prompt: string;
   conversationId?: string;
   model?: string;
+  /** Override the agent's system prompt for this run (raw handlebars template
+   *  string). Replaces the default prompt entirely; unset = default behaviour.
+   *  Applies on a fresh conversation (when the system message is first built). */
+  systemPrompt?: string;
+  /** Extra rules appended to the agent's rules in the rendered system prompt. */
+  customRules?: string;
+  /** Sampling temperature (0.0-2.0) for this run. */
+  temperature?: number;
 }
 
 export interface GraffInitOptions {

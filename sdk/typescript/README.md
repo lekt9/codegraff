@@ -84,6 +84,47 @@ for await (const ev of graff.chat({ prompt: "write a haiku about rust" })) {
 
 ---
 
+## Custom system prompts (mouldable agents)
+
+The agent's behaviour isn't fixed. Any chat call takes an optional
+`systemPrompt` that **replaces** the agent's default system prompt for that run —
+turn the coding agent into a translator, a strict reviewer, a JSON emitter,
+whatever you need. Omit it and you get the stock agent, unchanged.
+
+```ts
+for await (const ev of graff.chat({
+  prompt: "ping",
+  systemPrompt: "You reply to every message with exactly the word: pong.",
+})) {
+  if (ev.type === "TaskMessage" && ev.content.kind === "Markdown") {
+    process.stdout.write(ev.content.text); // => pong
+  }
+}
+```
+
+Lighter touches that keep the default prompt and add to it:
+
+```ts
+graff.chat({
+  prompt: "refactor this module",
+  customRules: "Never use `any`. Prefer early returns. Explain each change.",
+  temperature: 0.2,
+});
+```
+
+| Option | Effect |
+|---|---|
+| `systemPrompt` | Replaces the system prompt entirely (raw string; handlebars allowed). |
+| `customRules`  | Appended to the agent's rules — keeps the default prompt, adds yours. |
+| `temperature`  | Sampling temperature for the run (0.0–2.0). |
+
+All three work on `runAgent`, `graff.chat`, and `new GraffSession({ … })`, and
+all three are **opt-in** — they only affect the call that sets them. The
+`graff` CLI / REPL never sets them, so its behaviour is unchanged. `systemPrompt`
+and `customRules` apply when a conversation's system message is first built —
+i.e. on a fresh conversation, not a resumed `conversationId`.
+
+---
 ## Multi-turn conversations
 
 Pass `conversationId` back on subsequent turns. Memory survives across calls,
@@ -146,12 +187,15 @@ resource info (`info()`) are first-class.
 
 ## Next.js
 
-Use it in a Node-runtime route handler. The SDK ships native `.node` bindings,
-so mark it as an external server package.
+Runs in any **Node-runtime** server context — Route Handlers, Server Actions,
+Server Components. Two rules: mark the package **external** so the bundler
+doesn't try to pack the native `.node`, and keep it on the **Node runtime**
+(never Edge — V8 isolates can't load N-API addons; the SDK throws a clear error
+if you try).
 
-```ts
-// next.config.ts
-export default {
+```js
+// next.config.js  (Next 15+; on 13–14 use experimental.serverComponentsExternalPackages)
+module.exports = {
   serverExternalPackages: ["@codegraff/sdk"],
 };
 ```
@@ -160,15 +204,20 @@ export default {
 // app/api/chat/route.ts
 import { Graff } from "@codegraff/sdk";
 
-export const runtime = "nodejs";
+export const runtime = "nodejs"; // required — not "edge"
 
-const graff = await Graff.init({
-  provider: "codegraff",
-  apiKey: process.env.CODEGRAFF_API_KEY!,
-});
+// Initialise lazily + memoise: don't `await Graff.init()` at module top level
+// (that runs at build time). One instance is reused across requests.
+let graffPromise;
+const getGraff = () =>
+  (graffPromise ??= Graff.init({
+    provider: "codegraff",
+    apiKey: process.env.CODEGRAFF_API_KEY,
+  }));
 
 export async function POST(req: Request) {
   const { prompt } = await req.json();
+  const graff = await getGraff();
   const stream = new ReadableStream({
     async start(ctrl) {
       for await (const ev of graff.chat({ prompt })) {
@@ -179,12 +228,20 @@ export async function POST(req: Request) {
       ctrl.close();
     },
   });
-  return new Response(stream);
+  return new Response(stream, { headers: { "content-type": "text/plain; charset=utf-8" } });
 }
 ```
 
-> Edge runtime is **not supported** — the SDK uses native NAPI bindings that
-> require a real Node process.
+Notes:
+
+- **Don't import the SDK into a Client Component** (`"use client"`) — the bundler
+  would try to ship a native binary to the browser.
+- **Turbopack**: `serverExternalPackages` applies, but if `next build --turbopack`
+  in a monorepo mis-resolves the addon, build with the webpack builder or set
+  `turbopack.root`.
+- **Edge / Cloudflare Workers / Deno Deploy are unsupported** — no N-API. The SDK
+  fails fast with a "requires the Node.js runtime" message instead of an opaque
+  load error.
 
 ---
 

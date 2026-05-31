@@ -4,6 +4,15 @@
   "description": "TypeScript / Node SDK for the codegraff agent (N-API bindings).",
   "main": "lib.js",
   "types": "lib.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib.d.ts",
+      "import": "./lib.js",
+      "require": "./lib.js",
+      "default": "./lib.js"
+    },
+    "./package.json": "./package.json"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/justrach/codegraff.git",

@@ -12,6 +12,22 @@
 //                               management surface (list / get / delete /
 //                               rename / compact / agents / trajectory).
 
+// Fail fast with a clear message on runtimes that cannot load native addons
+// (Next.js / Vercel Edge, Cloudflare Workers, Deno Deploy). They run V8
+// isolates without N-API, so the native require below would throw an opaque
+// error. Pin the Node.js runtime instead — in Next.js add `export const
+// runtime = "nodejs"` to the route/page that imports the SDK (and keep it out
+// of Edge middleware).
+if (
+  (typeof process !== "undefined" && process.env && process.env.NEXT_RUNTIME === "edge") ||
+  typeof globalThis.EdgeRuntime !== "undefined"
+) {
+  throw new Error(
+    "@codegraff/sdk requires the Node.js runtime: it loads a native N-API addon " +
+      "that the Edge runtime cannot run. Set `export const runtime = \"nodejs\"` in the " +
+      "Next.js route/page that imports it (Edge middleware is not supported).",
+  );
+}
 const native = require("./index.js");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -87,6 +103,9 @@ async function* runAgent(opts) {
     prompt: opts.prompt,
     conversationId: opts.conversationId,
     model: opts.model,
+    systemPromptOverride: opts.systemPrompt,
+    customRulesOverride: opts.customRules,
+    temperature: opts.temperature,
   });
   yield { type: "ConversationStarted", conversationId: handle.conversationId };
   yield* iterateHandle(handle);
@@ -125,6 +144,9 @@ class GraffSession {
       prompt,
       conversationId: this._conversationId,
       model: this._opts.model,
+      systemPromptOverride: this._opts.systemPrompt,
+      customRulesOverride: this._opts.customRules,
+      temperature: this._opts.temperature,
     });
     if (!this._conversationId) {
       this._conversationId = handle.conversationId;
@@ -196,6 +218,9 @@ class Graff {
       prompt: opts.prompt,
       conversationId: opts.conversationId,
       model: opts.model,
+      systemPromptOverride: opts.systemPrompt,
+      customRulesOverride: opts.customRules,
+      temperature: opts.temperature,
     });
     yield { type: "ConversationStarted", conversationId: handle.conversationId };
     yield* iterateHandle(handle);

@@ -1,105 +1,162 @@
-# codegraff provider — TODO
+# codegraff — TODO / Status
 
-Adding `codegraff` as a first-class provider tier. Routes through a Cloudflare Worker that
-speaks the **OpenAI Responses API** on both sides, aliases model names, meters tokens, and
-preserves prompt caching. Frontend already exists — only the backend Worker + wiring is new.
+Two workstreams below:
 
----
+1. **0.2.14 SDK line** — the active stream; recent work (telemetry, mouldable SDK,
+   MCP visibility, RLVR, dhi validation, turboAPI example) landed here.
+2. **Provider gateway** — the longer-running Cloudflare-Worker plan. The Worker
+   itself lives in a separate repo; only the bits visible in this monorepo are
+   tracked for status here.
 
-## 0. Decisions to confirm before coding
-
-- [ ] Router lib on Worker: **Hono** (recommended) vs raw `fetch` handler
-- [ ] Database: **Cloudflare D1** vs external Postgres (Neon/Turso) via HTTP
-- [ ] Repo layout: standalone `codegraff-gateway` repo vs sibling folder `services/codegraff-gateway/` in this monorepo
-- [ ] Domain plan: `gateway.codegraff.dev` for Worker, frontend keeps its existing host
-- [ ] First upstream: **deepseek-v4-pro → deepseek/deepseek-chat** (or whichever DeepSeek model is the real target)
+_Last updated: 2026-05-31._
 
 ---
 
-## 1. Gateway Worker — scaffold
+# 1. 0.2.14 SDK line  (branch: `release/0.2.14`)
 
-- [ ] `wrangler init codegraff-gateway` (TypeScript, Workers, no Pages)
-- [ ] Add Hono + Zod; set up `src/index.ts` with routes:
-  - [ ] `POST /v1/responses` — main inference path (OpenAI Responses shape)
-  - [ ] `GET  /v1/models` — list aliased models (`deepseek-v4-pro`, …)
-  - [ ] `GET  /v1/health`
-- [ ] `wrangler.toml`: bindings for D1 (`DB`), KV (`CACHE`), Queue (`USAGE_Q`), secrets (`DEEPSEEK_API_KEY`, …)
-- [ ] Local dev: `wrangler dev --remote` working end-to-end against staging D1
+The 0.2.14 release line: telemetry → mouldable SDK / Next.js → MCP tool-call
+visibility → example apps → RLVR labels → dhi validation in the TS SDK.
 
-## 2. Auth + key management
+## ✅ Done
 
-- [ ] D1 schema: `users`, `api_keys (cg_sk_…, hash, user_id, tier, created_at, last_used_at, revoked_at)`, `usage_events`, `model_aliases`
-- [ ] Middleware: parse `Authorization: Bearer cg_sk_…`, hash, lookup, attach `{ userId, tier, limits }` to context
-- [ ] Rate limit per key (Durable Object or KV counter — start with KV + sliding window)
-- [ ] 401/403 paths return OpenAI-shaped error envelopes (so the Rust client treats them identically to other providers)
+### Release plumbing
+- [x] **PR #147 merged** into `release/0.2.14` (merge commit `57d6c42d9`). Branch is
+      now **36 commits ahead of `main`, 0 behind**. Bundles: mouldable prompts +
+      Next.js packaging, MCP tool-call visibility, trajectory/OTLP telemetry, the
+      Next.js example app, `@codegraff/sdk` 0.2.3 bump, RLVR outcome+reward labels
+      and their tests.
+- [x] **Publish workflows exist, tag-gated:**
+  - `.github/workflows/sdk-typescript-publish.yml` — npm, trigger `sdk/typescript-v*`.
+    `NPM_TOKEN` secret + `npm-publish` environment are both configured → fully wired.
+  - `.github/workflows/sdk-python-publish.yml` — PyPI, trigger `sdk/python-v*`
+    (workflow written but **not yet usable** — see Pending).
 
-## 3. Model aliasing
+### Python SDK + turboAPI example  _(new this session)_
+- [x] `sdk/python/example/` — the codegraff agent served over **turboAPI** (mirror
+      of the Next.js example), with request bodies validated by `dhi.BaseModel`.
+  - `app.py` — `GET /` · `POST /chat` · `POST /chat/stream` (SSE) · `GET /conversations`.
+  - `README.md` — run steps, curl examples, and the honest 3.14t / build-from-source caveats.
+  - `requirements.txt` (turboapi + dhi) and `.gitignore`.
+  - `app.py` compiles clean (`py_compile`). **Not yet run** in a real Python 3.14t env.
 
-- [ ] `src/alias.ts` — pure function `resolve(modelName) -> { upstreamProvider, upstreamModel, capabilities }`
-- [ ] First entries (hardcoded, move to D1 later):
-  - [ ] `deepseek-v4-pro` → `{ upstream: "deepseek", model: "deepseek-chat", supports_tools: true, supports_streaming: true }`
-- [ ] `/v1/models` returns only the codegraff-branded names; never leak upstream model IDs
+### dhi validation in the TS SDK  _(new this session)_
+- [x] `sdk/typescript/validation.js` **(new file)** — dhi-backed schemas for
+      chat/runAgent/session/init. SDK is CommonJS, dhi is ESM-only with top-level-await
+      WASM init, so it bridges via a **cached dynamic `import("dhi")`**. Advisory: warns
+      once + falls back to a basic check if dhi can't load. Never mutates `opts`.
+- [x] `sdk/typescript/lib.js` — the four hand-rolled `typeof prompt` checks replaced
+      with `await validate(...)` in `runAgent`, `Graff.init`, `Graff.chat`,
+      `GraffSession.send`. Behaviour preserved (empty `init({})` still falls back to
+      `forge.toml`; private `_api` key ignored via non-strict object).
+- [x] `sdk/typescript/package.json` — added `dhi@^1.2.1` to `dependencies`, added
+      `validation.js` to `files`, added `"test": "node --test"`. `package-lock.json` updated.
+- [x] `sdk/typescript/test/validation.test.mjs` **(new)** — 8 tests, **8/8 pass** (`npm test`).
+- [x] `sdk/typescript/example/next.config.js` — `serverExternalPackages` now includes `"dhi"`.
+- [x] **Benchmark** (zod 4.4.3 vs dhi 1.2.1, Node 24): object-valid **12×**,
+      object-invalid **38×**, email+uuid-invalid **65×**. Claims hold up; speed is
+      irrelevant to the SDK's LLM-bound hot path but real for throughput validation.
 
-## 4. Upstream adapters (Responses-API in, native out, Responses-API back)
+### Fixes found this session
+- [x] **root `.gitignore`** — added `!sdk/typescript/validation.js` and
+      `!sdk/typescript/example/next.config.js`. The blanket `*.js` rule was silently
+      excluding both from git/npm; `next.config.js` had in fact **never been committed**
+      by the original example PR.
+- [x] **dhi cross-language feature request filed:** https://github.com/justrach/dhi/issues/55
+      (Standard Schema `~standard` + JSON-Schema-import for define-once schemas).
 
-- [ ] `src/upstream/deepseek.ts`
-  - [ ] Translate Responses request → DeepSeek chat-completions (messages, tools, tool_choice, stream)
-  - [ ] Map DeepSeek response → Responses-API `output[]`, `usage`, `finish_reason`
-  - [ ] Pass through `prompt_cache_key` (if DeepSeek supports it, otherwise no-op)
-- [ ] Streaming via `TransformStream`:
-  - [ ] Tee chunks for token metering (no buffering — count as bytes flow)
-  - [ ] Emit Responses-API event shapes: `response.created`, `response.output_text.delta`, `response.function_call_arguments.delta`, `response.completed`
-- [ ] Error mapping: upstream 429/5xx → Responses-API error envelope; preserve retry-after
+## ⏳ Pending / not done
+- [ ] **Commit** the current working-tree changes to `release/0.2.14` (dhi integration,
+      gitignore fix, Python example — all currently uncommitted).
+- [ ] **`release/0.2.14` → `main`** — clean fast-forward (36 ahead, 0 behind) when ready.
+- [ ] **Publish `@codegraff/sdk` to npm** — tag **`sdk/typescript-v0.2.3`** (NOT
+      `v0.2.14`; the `verify-tag` job rejects any tag whose version ≠ package.json = 0.2.3).
+      Latest published is `sdk/typescript-v0.2.2`.
+- [ ] **Python SDK publish is NOT wired** — no `PYPI_API_TOKEN` secret, no `pypi-publish`
+      environment; `sdk/python/pyproject.toml` is still `0.1.0` and has never been published.
+- [ ] **Verify** the turboAPI example end-to-end in a real Python 3.14t (free-threaded) env,
+      building `codegraff` from source (published wheels are cp313; no abi3 / free-thread opt-in yet).
+- [ ] _(optional)_ Adopt dhi across the rest of the TS SDK / consume dhi's `~standard`
+      once it ships (tracked in dhi#55).
 
-## 5. Token metering
+## 📁 File map — current work
+| Path | What |
+|---|---|
+| `sdk/python/example/app.py` | turboAPI server exposing the agent (chat, SSE stream, conversations) |
+| `sdk/python/example/README.md` | run steps, curl, 3.14t / source-build caveats |
+| `sdk/python/example/requirements.txt` | `turboapi` + `dhi` |
+| `sdk/python/example/.gitignore` | venv/pycache/build ignores |
+| `sdk/typescript/validation.js` | **new** — dhi-backed input validation (CJS→ESM dynamic import) |
+| `sdk/typescript/lib.js` | wired `validate()` into the 4 entry points |
+| `sdk/typescript/package.json` | `dhi` dep + `files` + `test` script |
+| `sdk/typescript/test/validation.test.mjs` | **new** — 8 validation tests (all green) |
+| `sdk/typescript/example/next.config.js` | externalizes `@codegraff/sdk` + `dhi` |
+| `.gitignore` (repo root) | `!`-negations so the two `.js` files above are tracked |
+| `sdk/python/python/codegraff/__init__.py` | the Python SDK surface (reference, unchanged) |
 
-- [ ] On `response.completed`: enqueue `{ key_id, model, input_tokens, output_tokens, cached_tokens, ts }` to Cloudflare Queue
-- [ ] Consumer Worker: batch-insert into D1 `usage_events` and Workers Analytics Engine (for fast dashboards)
-- [ ] Edge cases: stream aborted mid-flight → still emit a `usage_events` row with `aborted=true` and best-effort token count
+---
 
-## 6. Prompt-cache passthrough
+# 2. codegraff provider gateway — TODO
 
-- [ ] Forward `prompt_cache_key` (Codex/Responses) to upstream when supported
-- [ ] For upstreams without native caching: KV-backed exact-match dedupe on `(key_id, hash(system+tools))` returning a `cached_tokens` count — only enable behind a flag, low priority
+Adding `codegraff` as a first-class provider tier. Routes through a Cloudflare Worker
+that speaks an OpenAI-compatible API, aliases model names, meters tokens, and preserves
+prompt caching.
 
-## 7. Wire to existing Rust client
+> **Status note (2026-05-31):** the provider is **wired into the Rust client**
+> (`crates/forge_repo/src/provider/provider.json:3656`) — but it diverged from the
+> original plan below: `response_type` is **`"OpenAI"`** (chat-completions), not
+> `OpenAIResponses`; the host is **`gateway.codegraff.com`**, not `.dev`; and auth grew a
+> **`codegraff_device`** method beyond plain api-key. The **Worker implementation itself
+> is not in this monorepo** (no `wrangler.toml` / `codegraff-gateway/` here), so §1–6 and
+> §8–10 are tracked in the gateway repo and their status is **unknown from here**.
 
-- [ ] Add entry to `crates/forge_repo/src/provider/provider.json`:
-  ```json
-  {
-    "id": "codegraff",
-    "api_key_vars": "CODEGRAFF_API_KEY",
-    "url_param_vars": [],
-    "response_type": "OpenAIResponses",
-    "url": "https://gateway.codegraff.dev/v1/responses",
-    "models": "https://gateway.codegraff.dev/v1/models",
-    "auth_methods": ["api_key"]
-  }
-  ```
-- [ ] Verify `openai_responses::OpenAIResponsesProvider` works as-is against the Worker (it should — same wire format)
-- [ ] Add the codegraff model(s) to whatever model-catalog feeds the UI
-- [ ] Smoke test: `forge` CLI → codegraff provider → DeepSeek upstream, streaming + tool call
+## 0. Decisions
+- [x] First upstream / model name: **`deepseek-v4-pro`** (the SDKs' default model).
+- [x] Domain: **`gateway.codegraff.com`** (resolved as `.com`, not the `.dev` first proposed).
+- [x] Repo layout: gateway lives in a **separate repo** (not this monorepo).
+- [ ] Router lib on Worker: **Hono** vs raw `fetch` handler _(decide in gateway repo)_
+- [ ] Database: **Cloudflare D1** vs external Postgres _(decide in gateway repo)_
 
-## 8. Wire to existing frontend
+## 1. Gateway Worker — scaffold  _(gateway repo — status unknown here)_
+- [ ] `wrangler init codegraff-gateway` (TypeScript, Workers)
+- [ ] Routes: `POST /v1/chat/completions` (live per provider.json), `GET /v1/models`, `GET /v1/health`
+- [ ] `wrangler.toml`: D1 (`DB`), KV (`CACHE`), Queue (`USAGE_Q`), secrets
+- [ ] Local dev end-to-end against staging D1
 
-- [ ] Frontend already exists — only need to:
-  - [ ] Bind the same D1 database to the frontend Worker so dashboard reads `api_keys` / `usage_events` directly (no extra API)
-  - [ ] OR expose `GET /v1/admin/keys`, `GET /v1/admin/usage` on the gateway behind an admin auth scheme, and have frontend call those
-  - [ ] Decide which (D1-direct is faster, gateway-API is cleaner) — see decision in §0
-- [ ] Add "Issue key" + "Revoke key" actions from the dashboard
-- [ ] Usage chart: query Analytics Engine from frontend Worker
+## 2. Auth + key management  _(gateway repo — status unknown here)_
+- [ ] D1 schema: `users`, `api_keys`, `usage_events`, `model_aliases`
+- [ ] Middleware: parse `Authorization: Bearer cg_sk_…`, hash, lookup, attach tier/limits
+- [ ] Rate limit per key (KV sliding window to start)
+- [ ] 401/403 return OpenAI-shaped error envelopes
+- [~] Device auth flow exists in provider.json (`codegraff_device`) — confirm coverage
 
-## 9. Observability + hardening
+## 3. Model aliasing  _(gateway repo — status unknown here)_
+- [ ] `resolve(modelName) -> { upstreamProvider, upstreamModel, capabilities }`
+- [x] `deepseek-v4-pro` is the live branded model name
+- [ ] `/v1/models` returns only codegraff-branded names
 
-- [ ] Structured logs (request_id, key_id, model, upstream, latency, status) → Logpush
-- [ ] Tail sampling for prod
-- [ ] Budget alerts per key (soft + hard cap)
-- [ ] CORS policy (gateway is server-to-server only by default; restrict origins if browsers ever call it)
-- [ ] Secrets in `wrangler secret`, never in `wrangler.toml`
+## 4. Upstream adapters  _(gateway repo — status unknown here)_
+- [ ] DeepSeek adapter: Responses/Chat request → DeepSeek chat-completions and back
+- [ ] Streaming via `TransformStream` with token metering
+- [ ] Error mapping (429/5xx → OpenAI error envelope, preserve retry-after)
 
-## 10. Launch checklist
+## 5. Token metering  _(gateway repo — status unknown here)_
+- [ ] Enqueue usage on completion → Cloudflare Queue
+- [ ] Consumer batch-inserts into D1 `usage_events` + Analytics Engine
+- [ ] Aborted-stream edge case still records best-effort usage
 
-- [ ] Load test: 100 concurrent streaming sessions through Worker → DeepSeek
-- [ ] Verify cold-start <50ms (keep bundle <1MB)
-- [ ] Status page / health check wired to uptime monitor
-- [ ] Public docs page: model name (`deepseek-v4-pro`), base URL, example curl, example with the Rust client
+## 6. Prompt-cache passthrough  _(gateway repo — status unknown here)_
+- [ ] Forward `prompt_cache_key` to upstream when supported
+- [ ] KV exact-match dedupe fallback (behind a flag, low priority)
+
+## 7. Wire to existing Rust client  _(this monorepo)_
+- [x] **`crates/forge_repo/src/provider/provider.json` has the `codegraff` entry**
+      (`id`, `CODEGRAFF_API_KEY`, `gateway.codegraff.com` url + models, `codegraff_device` auth).
+      NOTE: `response_type` shipped as `"OpenAI"`, not the planned `"OpenAIResponses"`.
+- [ ] Confirm the OpenAI provider path works end-to-end against the Worker (streaming + tool call)
+- [ ] Ensure the codegraff model(s) feed the UI model catalog
+- [ ] Smoke test: `forge` CLI → codegraff provider → DeepSeek upstream
+
+## 8–10. Frontend / observability / launch  _(gateway repo — status unknown here)_
+- [ ] Dashboard reads `api_keys` / `usage_events`; issue/revoke key actions; usage charts
+- [ ] Structured logs → Logpush, tail sampling, budget alerts, CORS, secrets via `wrangler secret`
+- [ ] Load test (100 concurrent streams), cold-start <50ms, status page, public docs page

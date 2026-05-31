@@ -6,17 +6,17 @@ imported, we fall back to a minimal check so validation never becomes a *new*
 hard failure. We only read the pass/fail result — the original option values
 reach the native layer unchanged (no coercion, no mutation).
 
-Known limitation: on builds where dhi uses its pure-Python implementation (e.g.
-Python 3.14, where no native wheel exists yet), dhi only loosely type-checks
-*optional* str fields — it accepts int/bool/list where Pydantic would reject —
-and accepts a fractional float for an int field. Tracked upstream; the checks
-below still catch the high-value cases (missing/!str ``prompt``, bad types on
-required fields).
+dhi ships native wheels for cp39-cp314 (incl. free-threaded cp313t/cp314t); the
+native build (>=1.3.2) matches Pydantic on the type checks we use. A pure-Python
+fallback is only used where no native wheel exists (e.g. Windows) and is looser
+on ``Optional[...]`` fields. One residual quirk in either build: a fractional
+float (e.g. 1.5) is accepted for an int field, so we don't rely on that.
 """
-# IMPORTANT: do NOT add `from __future__ import annotations` to this module.
-# It stringizes the annotations in the models below, and dhi's pure-Python
-# BaseModel then silently SKIPS validation (verified: missing/invalid fields
-# stop being rejected, with no error). Keep these annotations as real objects.
+
+# Keep these annotations as real objects (no `from __future__ import annotations`).
+# dhi's old pure-Python fallback silently skipped validation when annotations were
+# stringized; native dhi (>=1.3.2) resolves them, but there's no reason to add the
+# future import here.
 import warnings
 from typing import Optional
 

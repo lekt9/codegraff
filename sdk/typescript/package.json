@@ -49,7 +49,7 @@
     "postinstall": "node scripts/postinstall.cjs"
   },
   "dependencies": {
-    "dhi": "^1.2.1"
+    "dhi": "^1.3.2"
   },
   "devDependencies": {
     "@cursor/sdk": "^1.0.12",

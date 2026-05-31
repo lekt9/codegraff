@@ -31,6 +31,7 @@ if (
 const native = require("./index.js");
 const fs = require("node:fs");
 const path = require("node:path");
+const { validate } = require("./validation.js");
 
 const { GraffApi, ChatStreamHandle, version, newConversationId } = native;
 
@@ -95,9 +96,7 @@ async function* iterateHandle(handle) {
  *  GraffApi rooted at `opts.cwd` per call. To preserve state across calls,
  *  reuse a Graff or GraffSession instance instead. */
 async function* runAgent(opts) {
-  if (!opts || typeof opts.prompt !== "string") {
-    throw new TypeError("runAgent: { prompt: string } is required");
-  }
+  await validate("runAgent", opts);
   const api = await GraffApi.init(opts.cwd ?? process.cwd());
   const handle = await api.chat({
     prompt: opts.prompt,
@@ -136,9 +135,7 @@ class GraffSession {
   }
 
   async *send(prompt) {
-    if (typeof prompt !== "string") {
-      throw new TypeError("GraffSession.send: prompt must be a string");
-    }
+    await validate("session", { ...this._opts, prompt });
     const api = await this._api();
     const handle = await api.chat({
       prompt,
@@ -187,6 +184,7 @@ class Graff {
    *  needing a Rust patch. */
   static async init(arg) {
     const opts = typeof arg === "string" ? { cwd: arg } : (arg || {});
+    await validate("init", opts);
     if (opts.apiKey && !opts.provider) {
       throw new TypeError("Graff.init: `provider` is required when `apiKey` is supplied");
     }
@@ -211,9 +209,7 @@ class Graff {
 
   /** Run a chat turn. Mirrors `runAgent` but reuses this Graff's GraffApi. */
   async *chat(opts) {
-    if (!opts || typeof opts.prompt !== "string") {
-      throw new TypeError("Graff.chat: { prompt: string } is required");
-    }
+    await validate("chat", opts);
     const handle = await this._api.chat({
       prompt: opts.prompt,
       conversationId: opts.conversationId,

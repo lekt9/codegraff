@@ -7,6 +7,7 @@ name = "codegraff"
 version = "0.1.0"
 description = "Python SDK for the codegraff agent (PyO3 bindings)."
 requires-python = ">=3.9"
+dependencies = ["dhi>=1.3.3"]
 license = { text = "MIT" }
 keywords = ["ai", "agent", "sandbox", "codegraff"]
 classifiers = [

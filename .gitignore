@@ -50,6 +50,10 @@ jobs/**
 # by napi build, see sdk/typescript/.gitignore.)
 !sdk/typescript/lib.js
 !sdk/typescript/lib.d.ts
+# validation.js (dhi-backed input validation) is hand-written and required
+# at runtime by lib.js; next.config.js ships with the Next.js example.
+!sdk/typescript/validation.js
+!sdk/typescript/example/next.config.js
 *.map
 **/.forge/request.body.json
 node_modules/

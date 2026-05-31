@@ -17,6 +17,28 @@ use crate::{EnvironmentInfra, TemplateEngine};
 
 const DEFAULT_MAX_REQUESTS_PER_TURN: usize = 100;
 
+/// Unwrap a `call_tool` meta-invocation into the inner, real tool call so the
+/// live `ChatResponse` stream surfaces the actual tool (e.g. an MCP tool such
+/// as `web_search_exa`) instead of the opaque `call_tool` dispatcher. Returns
+/// the original call unchanged when it isn't a `call_tool`.
+fn unwrap_call_tool(tool_call: &ToolCallFull) -> ToolCallFull {
+    if tool_call.name.as_str() != "call_tool" {
+        return tool_call.clone();
+    }
+    let args = tool_call.arguments.parse().unwrap_or(serde_json::Value::Null);
+    match args.get("tool_name").and_then(|v| v.as_str()) {
+        Some(inner_name) => ToolCallFull {
+            name: ToolName::new(inner_name),
+            call_id: tool_call.call_id.clone(),
+            arguments: ToolCallArguments::from(
+                args.get("arguments").cloned().unwrap_or(serde_json::Value::Null),
+            ),
+            thought_signature: tool_call.thought_signature.clone(),
+        },
+        None => tool_call.clone(),
+    }
+}
+
 #[derive(Clone, Setters)]
 #[setters(into)]
 pub struct Orchestrator<S> {
@@ -186,12 +208,25 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
         let mut other_results: Vec<(ToolCallFull, ToolResult)> =
             Vec::with_capacity(other_calls.len());
         for tool_call in &other_calls {
-            // Send the start notification for system tools and not agent as a tool
+            // Surface tool-call events for system tools AND for `call_tool`
+            // meta-invocations (tool-grammar mode). For `call_tool` we unwrap to
+            // the inner real tool so the live stream shows the actual tool (incl.
+            // MCP tools like `web_search_exa`) instead of the opaque dispatcher.
+            // Agent-as-tool (task) calls still emit nothing (handled above).
             let is_system_tool = system_tools.contains(&tool_call.name);
-            if is_system_tool {
+            // The tool to surface in events: for `call_tool`, the inner real tool.
+            let display_call = unwrap_call_tool(tool_call);
+            // Emit for system tools and `call_tool` dispatches — but NOT when
+            // `call_tool` wraps an agent/task dispatch: agent-as-tool calls stay
+            // silent (the subagent forwards its own events), matching direct task
+            // calls partitioned out above.
+            let emit_tool_events = (is_system_tool
+                || tool_call.name.as_str() == "call_tool")
+                && !is_task(&display_call);
+            if emit_tool_events {
                 let notifier = Arc::new(Notify::new());
                 self.send(ChatResponse::ToolCallStart {
-                    tool_call: (*tool_call).clone(),
+                    tool_call: display_call.clone(),
                     notifier: notifier.clone(),
                 })
                 .await?;
@@ -205,7 +240,7 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
             let toolcall_start_event = LifecycleEvent::ToolcallStart(EventData::new(
                 self.agent.clone(),
                 self.agent.model.clone(),
-                ToolcallStartPayload::new((*tool_call).clone()),
+                ToolcallStartPayload::new(display_call.clone()),
             ));
             self.hook
                 .handle(&toolcall_start_event, &mut self.conversation)
@@ -215,7 +250,7 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
             // are swallowed inside the recorder so telemetry never aborts the
             // agent.
             if let Some(recorder) = &self.trajectory_recorder {
-                recorder.record_tool_call(tool_call).await;
+                recorder.record_tool_call(&display_call).await;
             }
 
             // Execute the tool
@@ -224,24 +259,37 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
                 .call(&self.agent, tool_context, (*tool_call).clone())
                 .await;
 
+            // The result to surface to hooks, the trajectory and the event stream:
+            // for `call_tool`, relabel with the inner tool's name + id so everything
+            // attributes the result to the real tool (e.g. web_search_exa) rather
+            // than the `call_tool` wrapper.
+            let display_result = if tool_call.name.as_str() == "call_tool" {
+                let mut r = tool_result.clone();
+                r.name = display_call.name.clone();
+                r.call_id = display_call.call_id.clone();
+                r
+            } else {
+                tool_result.clone()
+            };
+
             // Fire the ToolcallEnd lifecycle event (fires on both success and failure)
             let toolcall_end_event = LifecycleEvent::ToolcallEnd(EventData::new(
                 self.agent.clone(),
                 self.agent.model.clone(),
-                ToolcallEndPayload::new((*tool_call).clone(), tool_result.clone()),
+                ToolcallEndPayload::new(display_call.clone(), display_result.clone()),
             ));
             self.hook
                 .handle(&toolcall_end_event, &mut self.conversation)
                 .await?;
 
-            // Best-effort trajectory record: tool result.
+            // Best-effort trajectory record: tool result (real/inner tool).
             if let Some(recorder) = &self.trajectory_recorder {
-                recorder.record_tool_result(tool_call, &tool_result).await;
+                recorder.record_tool_result(&display_call, &display_result).await;
             }
 
-            // Send the end notification for system tools and not agent as a tool
-            if is_system_tool {
-                self.send(ChatResponse::ToolCallEnd(tool_result.clone()))
+            // Send the end event for surfaced tools (system + unwrapped call_tool).
+            if emit_tool_events {
+                self.send(ChatResponse::ToolCallEnd(display_result.clone()))
                     .await?;
             }
             other_results.push(((*tool_call).clone(), tool_result));

@@ -45,7 +45,11 @@
     "demo": "tsx examples/agent-demo.ts",
     "compare": "tsx examples/compare.ts",
     "benchmark": "tsx examples/benchmark.ts",
+    "test": "node --test",
     "postinstall": "node scripts/postinstall.cjs"
+  },
+  "dependencies": {
+    "dhi": "^1.2.1"
   },
   "devDependencies": {
     "@cursor/sdk": "^1.0.12",
@@ -62,6 +66,7 @@
   "files": [
     "lib.js",
     "lib.d.ts",
+    "validation.js",
     "index.js",
     "index.d.ts",
     "scripts/",

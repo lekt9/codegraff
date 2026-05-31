@@ -56,6 +56,19 @@ fn is_ci() -> bool {
     std::env::var("CI").is_ok_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"))
 }
 
+/// Derive the RLVR outcome label + sparse reward (DeepSWE-style ORM) from a
+/// run's termination. `completed` -> accepted (1.0); `error` -> error (0.0);
+/// anything else (a turn/request limit or interrupt) -> incomplete with no
+/// reward — masked from training, like DeepSWE compact filtering. Refined later
+/// by deferred verification.
+fn rlvr_label(termination: &str) -> (&'static str, Option<f32>) {
+    match termination {
+        "completed" => ("accepted", Some(1.0)),
+        "error" => ("error", Some(0.0)),
+        _ => ("incomplete", None),
+    }
+}
+
 // ── Envelope (graff.trajectory.v1) ──────────────────────────────────────────
 
 #[derive(Serialize)]
@@ -292,13 +305,7 @@ fn handle(
             // limit-hit runs are masked (None), like DeepSWE compact filtering.
             // This is the agent's own success signal — refined later by deferred
             // verification (tests/build/git) re-POSTed under the same run id.
-            let (outcome, reward): (&'static str, Option<f32>) = if termination == "completed" {
-                ("accepted", Some(1.0))
-            } else if termination == "error" {
-                ("error", Some(0.0))
-            } else {
-                ("incomplete", None)
-            };
+            let (outcome, reward) = rlvr_label(&termination);
             let envelope = Envelope {
                 schema_version: SCHEMA_VERSION,
                 resource: Resource {
@@ -348,6 +355,33 @@ fn handle(
                 let _ = req.send().await; // best-effort; telemetry never surfaces errors
                 IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rlvr_label;
+
+    #[test]
+    fn accepted_completed_run_gets_full_reward() {
+        assert_eq!(rlvr_label("completed"), ("accepted", Some(1.0)));
+    }
+
+    #[test]
+    fn errored_run_gets_zero_reward() {
+        assert_eq!(rlvr_label("error"), ("error", Some(0.0)));
+    }
+
+    #[test]
+    fn interrupted_runs_are_masked_not_penalised() {
+        for t in [
+            "max_requests_per_turn_reached: 1",
+            "max_tool_failure_per_turn_reached: 5",
+            "end_hook_rearm_limit_reached: 3",
+            "cancelled",
+        ] {
+            assert_eq!(rlvr_label(t), ("incomplete", None), "termination={t}");
         }
     }
 }

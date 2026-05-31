@@ -28,6 +28,11 @@ pub fn init_tracing(log_path: PathBuf, tracker: Tracker) -> anyhow::Result<Guard
         .with_writer(writer)
         .with_filter(filter);
 
+    // Opt-in OTLP export (enabled via OTEL_EXPORTER_OTLP_ENDPOINT). `otel_layer`
+    // is a no-op `None` when telemetry is disabled.
+    let otel = crate::otel::try_init();
+    let otel_layer = otel.as_ref().map(|p| crate::otel::tracing_layer(p));
+
     tracing_subscriber::registry()
         .with(
             // Honor FORGE_LOG first (graff's documented var), then fall back
@@ -37,9 +42,10 @@ pub fn init_tracing(log_path: PathBuf, tracker: Tracker) -> anyhow::Result<Guard
                 .unwrap_or(level),
         )
         .with(fmt_layer)
+        .with(otel_layer)
         .init();
 
-    Ok(Guard(guard))
+    Ok(Guard { _worker: guard, otel })
 }
 
 fn prepare_writer(
@@ -72,7 +78,19 @@ fn prepare_writer(
     (non_blocking, guard, env)
 }
 
-pub struct Guard(#[allow(dead_code)] WorkerGuard);
+pub struct Guard {
+    #[allow(dead_code)]
+    _worker: WorkerGuard,
+    otel: Option<crate::otel::OtelProviders>,
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if let Some(otel) = &self.otel {
+            otel.shutdown();
+        }
+    }
+}
 
 struct PostHogWriter {
     tracker: Tracker,

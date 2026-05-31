@@ -1,0 +1,23 @@
+{
+  "name": "codegraff-sdk-example",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Next.js example app for @codegraff/sdk — mouldable system prompts, MCP tool tracking, streaming.",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "@codegraff/sdk": ">=0.2.3",
+    "next": "^15.1.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "typescript": "^5"
+  }
+}

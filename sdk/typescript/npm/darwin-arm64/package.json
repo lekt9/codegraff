@@ -1,0 +1,24 @@
+{
+  "name": "@codegraff/sdk-darwin-arm64",
+  "version": "0.2.3",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "main": "codegraff-sdk.darwin-arm64.node",
+  "files": [
+    "codegraff-sdk.darwin-arm64.node"
+  ],
+  "description": "TypeScript / Node SDK for the codegraff agent (N-API bindings).",
+  "license": "MIT",
+  "engines": {
+    "node": ">= 18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/justrach/codegraff.git",
+    "directory": "sdk/typescript/npm/darwin-arm64"
+  }
+}

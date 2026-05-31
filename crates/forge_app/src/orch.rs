@@ -8,6 +8,7 @@ use forge_domain::{Agent, *};
 use forge_template::Element;
 use futures::future::join_all;
 use tokio::sync::Notify;
+use tracing::Instrument;
 
 use crate::agent::AgentService;
 use crate::trajectory_recorder::TrajectoryRecorder;
@@ -15,6 +16,28 @@ use crate::transformers::{DropReasoningOnlyMessages, ModelSpecificReasoning};
 use crate::{EnvironmentInfra, TemplateEngine};
 
 const DEFAULT_MAX_REQUESTS_PER_TURN: usize = 100;
+
+/// Unwrap a `call_tool` meta-invocation into the inner, real tool call so the
+/// live `ChatResponse` stream surfaces the actual tool (e.g. an MCP tool such
+/// as `web_search_exa`) instead of the opaque `call_tool` dispatcher. Returns
+/// the original call unchanged when it isn't a `call_tool`.
+fn unwrap_call_tool(tool_call: &ToolCallFull) -> ToolCallFull {
+    if tool_call.name.as_str() != "call_tool" {
+        return tool_call.clone();
+    }
+    let args = tool_call.arguments.parse().unwrap_or(serde_json::Value::Null);
+    match args.get("tool_name").and_then(|v| v.as_str()) {
+        Some(inner_name) => ToolCallFull {
+            name: ToolName::new(inner_name),
+            call_id: tool_call.call_id.clone(),
+            arguments: ToolCallArguments::from(
+                args.get("arguments").cloned().unwrap_or(serde_json::Value::Null),
+            ),
+            thought_signature: tool_call.thought_signature.clone(),
+        },
+        None => tool_call.clone(),
+    }
+}
 
 #[derive(Clone, Setters)]
 #[setters(into)]
@@ -185,12 +208,25 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
         let mut other_results: Vec<(ToolCallFull, ToolResult)> =
             Vec::with_capacity(other_calls.len());
         for tool_call in &other_calls {
-            // Send the start notification for system tools and not agent as a tool
+            // Surface tool-call events for system tools AND for `call_tool`
+            // meta-invocations (tool-grammar mode). For `call_tool` we unwrap to
+            // the inner real tool so the live stream shows the actual tool (incl.
+            // MCP tools like `web_search_exa`) instead of the opaque dispatcher.
+            // Agent-as-tool (task) calls still emit nothing (handled above).
             let is_system_tool = system_tools.contains(&tool_call.name);
-            if is_system_tool {
+            // The tool to surface in events: for `call_tool`, the inner real tool.
+            let display_call = unwrap_call_tool(tool_call);
+            // Emit for system tools and `call_tool` dispatches — but NOT when
+            // `call_tool` wraps an agent/task dispatch: agent-as-tool calls stay
+            // silent (the subagent forwards its own events), matching direct task
+            // calls partitioned out above.
+            let emit_tool_events = (is_system_tool
+                || tool_call.name.as_str() == "call_tool")
+                && !is_task(&display_call);
+            if emit_tool_events {
                 let notifier = Arc::new(Notify::new());
                 self.send(ChatResponse::ToolCallStart {
-                    tool_call: (*tool_call).clone(),
+                    tool_call: display_call.clone(),
                     notifier: notifier.clone(),
                 })
                 .await?;
@@ -204,7 +240,7 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
             let toolcall_start_event = LifecycleEvent::ToolcallStart(EventData::new(
                 self.agent.clone(),
                 self.agent.model.clone(),
-                ToolcallStartPayload::new((*tool_call).clone()),
+                ToolcallStartPayload::new(display_call.clone()),
             ));
             self.hook
                 .handle(&toolcall_start_event, &mut self.conversation)
@@ -214,7 +250,7 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
             // are swallowed inside the recorder so telemetry never aborts the
             // agent.
             if let Some(recorder) = &self.trajectory_recorder {
-                recorder.record_tool_call(tool_call).await;
+                recorder.record_tool_call(&display_call).await;
             }
 
             // Execute the tool
@@ -223,24 +259,37 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
                 .call(&self.agent, tool_context, (*tool_call).clone())
                 .await;
 
+            // The result to surface to hooks, the trajectory and the event stream:
+            // for `call_tool`, relabel with the inner tool's name + id so everything
+            // attributes the result to the real tool (e.g. web_search_exa) rather
+            // than the `call_tool` wrapper.
+            let display_result = if tool_call.name.as_str() == "call_tool" {
+                let mut r = tool_result.clone();
+                r.name = display_call.name.clone();
+                r.call_id = display_call.call_id.clone();
+                r
+            } else {
+                tool_result.clone()
+            };
+
             // Fire the ToolcallEnd lifecycle event (fires on both success and failure)
             let toolcall_end_event = LifecycleEvent::ToolcallEnd(EventData::new(
                 self.agent.clone(),
                 self.agent.model.clone(),
-                ToolcallEndPayload::new((*tool_call).clone(), tool_result.clone()),
+                ToolcallEndPayload::new(display_call.clone(), display_result.clone()),
             ));
             self.hook
                 .handle(&toolcall_end_event, &mut self.conversation)
                 .await?;
 
-            // Best-effort trajectory record: tool result.
+            // Best-effort trajectory record: tool result (real/inner tool).
             if let Some(recorder) = &self.trajectory_recorder {
-                recorder.record_tool_result(tool_call, &tool_result).await;
+                recorder.record_tool_result(&display_call, &display_result).await;
             }
 
-            // Send the end notification for system tools and not agent as a tool
-            if is_system_tool {
-                self.send(ChatResponse::ToolCallEnd(tool_result.clone()))
+            // Send the end event for surfaced tools (system + unwrapped call_tool).
+            if emit_tool_events {
+                self.send(ChatResponse::ToolCallEnd(display_result.clone()))
                     .await?;
             }
             other_results.push(((*tool_call).clone(), tool_result));
@@ -356,6 +405,14 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
         let mut is_complete = false;
 
         let mut request_count = 0;
+        // Counts how many times an `End`-lifecycle hook re-armed the loop
+        // by injecting a follow-up message (most often the pending-todos
+        // reminder). Bounded by `forge_config.max_end_hook_rearms` to stop
+        // self-perpetuating "reminder + reword" loops well before
+        // `max_requests_per_turn` would cap them. `None` in config disables
+        // the cap entirely (legacy behavior).
+        let mut end_hook_rearms: usize = 0;
+        let end_hook_rearm_cap: Option<usize> = self.config.max_end_hook_rearms;
         // Per-run fitness vector accumulators. Sums what's already computed
         // turn-by-turn (token usage on each assistant message, success/error
         // flags on each tool result) so an AgentRunEnd event at the bottom
@@ -417,6 +474,21 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
                 .handle(&request_event, &mut self.conversation)
                 .await?;
 
+            // GenAI/OTel: a span around the model request (exported only when
+            // OTLP telemetry is enabled). Usage attributes are filled in once the
+            // response arrives; the span stays open until then so its duration
+            // reflects request latency.
+            let gen_ai_span = tracing::info_span!(
+                "gen_ai.chat",
+                gen_ai.operation.name = "chat",
+                gen_ai.request.model = %model_id,
+                gen_ai.usage.input_tokens = tracing::field::Empty,
+                gen_ai.usage.output_tokens = tracing::field::Empty,
+                gen_ai.usage.total_tokens = tracing::field::Empty,
+                gen_ai.usage.cost = tracing::field::Empty,
+                gen_ai.response.finish_reasons = tracing::field::Empty,
+            );
+            let gen_ai_start = std::time::Instant::now();
             let message = crate::retry::retry_with_config(
                 &self.config.clone().retry.unwrap_or_default(),
                 || {
@@ -445,6 +517,7 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
                     }
                 }),
             )
+            .instrument(gen_ai_span.clone())
             .await;
             // Trajectory: capture model API failures (after all retries
             // exhausted) so /trace shows why the run halted. The recorder is
@@ -478,6 +551,32 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
                     return Err(err);
                 }
             };
+
+            // GenAI/OTel: enrich the request span with response usage and record
+            // per-response metrics (token usage, duration, cost). All no-ops
+            // unless OTLP telemetry is enabled.
+            let gen_ai_elapsed = gen_ai_start.elapsed();
+            gen_ai_span.record("gen_ai.usage.input_tokens", *message.usage.prompt_tokens as i64);
+            gen_ai_span.record(
+                "gen_ai.usage.output_tokens",
+                *message.usage.completion_tokens as i64,
+            );
+            gen_ai_span.record("gen_ai.usage.total_tokens", *message.usage.total_tokens as i64);
+            if let Some(cost) = message.usage.cost {
+                gen_ai_span.record("gen_ai.usage.cost", cost);
+            }
+            gen_ai_span.record(
+                "gen_ai.response.finish_reasons",
+                tracing::field::debug(&message.finish_reason),
+            );
+            drop(gen_ai_span);
+            forge_tracker::record_chat_response(
+                &model_id.to_string(),
+                *message.usage.prompt_tokens as u64,
+                *message.usage.completion_tokens as u64,
+                message.usage.cost,
+                gen_ai_elapsed,
+            );
 
             // Fire the Response lifecycle event
             let response_event = LifecycleEvent::Response(EventData::new(
@@ -650,7 +749,28 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
                     if let Some(updated_context) = &self.conversation.context {
                         context = updated_context.clone();
                     }
-                    should_yield = false;
+                    end_hook_rearms = end_hook_rearms.saturating_add(1);
+
+                    // Force-yield once we've re-armed past the configured cap.
+                    // Prevents the "pending-todos reminder fires, agent
+                    // reshuffles todos, fingerprint changes, reminder fires
+                    // again" loop from running until max_requests_per_turn.
+                    if let Some(cap) = end_hook_rearm_cap
+                        && end_hook_rearms > cap
+                    {
+                        interrupt_reason = Some(format!(
+                            "max_end_hook_rearms_reached: {cap}"
+                        ));
+                        self.send(ChatResponse::Interrupt {
+                            reason: InterruptionReason::EndHookRearmLimitReached {
+                                limit: cap as u64,
+                            },
+                        })
+                        .await?;
+                        // leave should_yield = true so the outer loop exits
+                    } else {
+                        should_yield = false;
+                    }
                 }
             }
         }

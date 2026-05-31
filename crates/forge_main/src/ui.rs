@@ -566,6 +566,9 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
                     result?;
                 }
             }
+            // Drain in-flight trajectory uploads before the one-shot process
+            // exits, else the detached POST is cancelled by runtime teardown.
+            forge_app::TrajectoryUploader::flush().await;
             return Ok(());
         }
 
@@ -4316,6 +4319,11 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
                     }
                     InterruptionReason::MaxToolFailurePerTurnLimitReached { limit, .. } => {
                         format!("Maximum tool failure limit ({limit}) reached for this turn")
+                    }
+                    InterruptionReason::EndHookRearmLimitReached { limit } => {
+                        format!(
+                            "End-hook re-arm limit ({limit}) reached \u{2014} pending-todos reminder kept firing without progress"
+                        )
                     }
                 };
 

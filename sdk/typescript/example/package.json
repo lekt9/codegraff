@@ -9,7 +9,7 @@
     "start": "next start"
   },
   "dependencies": {
-    "@codegraff/sdk": ">=0.2.14",
+    "@codegraff/sdk": ">=0.2.3",
     "next": "^15.1.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

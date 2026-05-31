@@ -38,5 +38,5 @@ curl -s localhost:3000/api/research \
 | `next.config.js` | `serverExternalPackages: ["@codegraff/sdk"]` |
 | `app/page.tsx` | tiny UI calling the research route |
 
-> Requires `@codegraff/sdk >= 0.2.14` (mouldable prompts + MCP tool-call events).
+> Requires `@codegraff/sdk >= 0.2.3` (mouldable prompts + MCP tool-call events).
 > Edge runtime is **not** supported — the SDK uses native N-API bindings.

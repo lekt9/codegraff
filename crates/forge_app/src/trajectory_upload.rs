@@ -89,10 +89,36 @@ struct Run {
     status: &'static str,
     termination: String,
     success: bool,
+    /// RLVR outcome label (derived at run end). `accepted` = deliberate finish
+    /// + reported success; `error` = concluded but failed; `incomplete` = hit a
+    /// turn/request limit (masked from training, a la DeepSWE compact filtering).
+    /// Refined later by deferred verification.
+    outcome: &'static str,
+    /// Sparse run-level reward (DeepSWE-style ORM): 1.0 accepted, 0.0 error,
+    /// omitted for incomplete (filtered from training).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reward: Option<f32>,
+    /// Verifiable outcome signals resolved AFTER the run (tests/build/git).
+    /// Omitted on the initial upload; a deferred re-POST of the same run id
+    /// fills them and the worker upserts on run_id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verification: Option<Verification>,
     turns: u32,
     tool_calls: u32,
     tool_errors: u32,
     redacted: bool,
+}
+
+#[derive(Serialize)]
+struct Verification {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tests_passed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    build_ok: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diff_committed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diff_reverted: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -260,6 +286,19 @@ fn handle(
             let termination = interrupt_reason.unwrap_or_else(|| {
                 if success { "completed".to_string() } else { "error".to_string() }
             });
+
+            // RLVR labels: a sparse outcome reward (DeepSWE-style ORM). Reward
+            // is assigned only to runs that reach a conclusion; interrupted /
+            // limit-hit runs are masked (None), like DeepSWE compact filtering.
+            // This is the agent's own success signal — refined later by deferred
+            // verification (tests/build/git) re-POSTed under the same run id.
+            let (outcome, reward): (&'static str, Option<f32>) = if termination == "completed" {
+                ("accepted", Some(1.0))
+            } else if termination == "error" {
+                ("error", Some(0.0))
+            } else {
+                ("incomplete", None)
+            };
             let envelope = Envelope {
                 schema_version: SCHEMA_VERSION,
                 resource: Resource {
@@ -282,6 +321,9 @@ fn handle(
                     turns,
                     tool_calls,
                     tool_errors,
+                    outcome,
+                    reward,
+                    verification: None,
                     redacted: true,
                 },
                 steps: buf.steps,

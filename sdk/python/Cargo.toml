@@ -10,7 +10,7 @@ name = "codegraff"
 crate-type = ["cdylib"]
 
 [dependencies]
-pyo3 = { version = "0.24", features = ["extension-module"] }
+pyo3 = { version = "0.28", features = ["extension-module"] }
 forge_api = { path = "../../crates/forge_api" }
 forge_app = { path = "../../crates/forge_app" }
 forge_config = { path = "../../crates/forge_config" }

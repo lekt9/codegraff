@@ -2502,7 +2502,7 @@
         "id": "gpt-5.5",
         "name": "GPT-5.5",
         "description": "Latest frontier model for complex professional work",
-        "context_length": 400000,
+        "context_length": 1000000,
         "tools_supported": true,
         "supports_parallel_tool_calls": true,
         "supports_reasoning": true,

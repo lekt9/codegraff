@@ -58,7 +58,9 @@ class Graff:
         self._api = GraffApi.init(cwd or os.getcwd())
 
         if api_key and provider:
-            self._api.upsert_credential(provider, api_key)
+            # extra_params is a required positional in the native binding
+            # (Option without a #[pyo3(signature)] default), so pass None.
+            self._api.upsert_credential(provider, api_key, None)
 
     def chat(
         self,

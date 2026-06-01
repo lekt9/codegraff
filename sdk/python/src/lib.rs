@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 use forge_api::{API, ChatRequest, ForgeAPI};
 use forge_config::ForgeConfig;
 use forge_domain::{
-    ApiKey, ApiKeyResponse, AuthContext, AuthContextRequest, AuthContextResponse,
+    AgentId, ApiKey, ApiKeyResponse, AuthContext, AuthContextRequest, AuthContextResponse,
     AuthMethod, ChatResponse, Conversation, ConversationId, Event, ModelId,
     ProviderId, URLParam, URLParamValue,
 };
@@ -119,10 +119,31 @@ impl GraffApi {
         })
     }
 
-    fn chat(&self, py: Python<'_>, prompt: String, conversation_id: Option<String>, model: Option<String>) -> PyResult<ChatStreamHandle> {
+    #[pyo3(signature = (prompt, conversation_id=None, model=None, agent=None, system_prompt=None, custom_rules=None, temperature=None))]
+    fn chat(
+        &self,
+        py: Python<'_>,
+        prompt: String,
+        conversation_id: Option<String>,
+        model: Option<String>,
+        agent: Option<String>,
+        system_prompt: Option<String>,
+        custom_rules: Option<String>,
+        temperature: Option<f64>,
+    ) -> PyResult<ChatStreamHandle> {
         let inner = self.inner.clone();
         py.detach(|| {
             runtime().block_on(async {
+                // Optional per-call agent selection — e.g. a tool-scoped custom
+                // agent from `.forge/agents/<id>.md`. Sets the active agent for
+                // this and subsequent chats (mirrors set_active_agent).
+                if let Some(agent_id) = agent {
+                    inner
+                        .set_active_agent(AgentId::new(agent_id))
+                        .await
+                        .map_err(map_err)?;
+                }
+
                 let conv_id = match conversation_id {
                     Some(s) => parse_conv_id(&s)?,
                     None => {
@@ -137,6 +158,15 @@ impl GraffApi {
                 let mut chat_req = ChatRequest::new(event, conv_id);
                 if let Some(model_str) = model {
                     chat_req.model_override = Some(ModelId::new(model_str));
+                }
+                if let Some(sp) = system_prompt {
+                    chat_req.system_prompt_override = Some(sp);
+                }
+                if let Some(rules) = custom_rules {
+                    chat_req.custom_rules_override = Some(rules);
+                }
+                if let Some(temp) = temperature {
+                    chat_req.temperature_override = Some(temp as f32);
                 }
 
                 let stream = inner.chat(chat_req).await.map_err(map_err)?;
@@ -212,6 +242,27 @@ impl GraffApi {
             runtime().block_on(async {
                 let agents = inner.get_agent_infos().await.map_err(map_err)?;
                 to_json(&agents)
+            })
+        })
+    }
+
+    fn set_active_agent(&self, py: Python<'_>, agent_id: String) -> PyResult<()> {
+        let inner = self.inner.clone();
+        py.detach(|| {
+            runtime().block_on(async {
+                inner
+                    .set_active_agent(AgentId::new(agent_id))
+                    .await
+                    .map_err(map_err)
+            })
+        })
+    }
+
+    fn get_active_agent(&self, py: Python<'_>) -> PyResult<Option<String>> {
+        let inner = self.inner.clone();
+        py.detach(|| {
+            runtime().block_on(async {
+                Ok(inner.get_active_agent().await.map(|a| a.as_str().to_string()))
             })
         })
     }

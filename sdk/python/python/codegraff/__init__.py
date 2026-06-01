@@ -68,10 +68,20 @@ class Graff:
         *,
         conversation_id: Optional[str] = None,
         model: Optional[str] = None,
+        agent: Optional[str] = None,
+        system_prompt: Optional[str] = None,
+        custom_rules: Optional[str] = None,
+        temperature: Optional[float] = None,
     ) -> Iterator[AgentEvent]:
-        """Run a chat turn. Yields AgentEvent objects."""
+        """Run a chat turn. Yields AgentEvent objects.
+
+        agent: select a built-in or custom (tool-scoped) agent for this run.
+        system_prompt / custom_rules / temperature: per-call overrides.
+        """
         validate("chat", {"prompt": prompt, "conversation_id": conversation_id, "model": model})
-        handle = self._api.chat(prompt, conversation_id, model)
+        handle = self._api.chat(
+            prompt, conversation_id, model, agent, system_prompt, custom_rules, temperature
+        )
         yield AgentEvent(type="ConversationStarted", data={"conversationId": handle.conversation_id})
         while True:
             raw = handle.next_event()
@@ -84,8 +94,20 @@ class Graff:
         *,
         conversation_id: Optional[str] = None,
         model: Optional[str] = None,
+        agent: Optional[str] = None,
+        system_prompt: Optional[str] = None,
+        custom_rules: Optional[str] = None,
+        temperature: Optional[float] = None,
     ) -> "GraffSession":
-        return GraffSession(self, conversation_id=conversation_id, model=model)
+        return GraffSession(
+            self,
+            conversation_id=conversation_id,
+            model=model,
+            agent=agent,
+            system_prompt=system_prompt,
+            custom_rules=custom_rules,
+            temperature=temperature,
+        )
 
     # -- Conversation management --
 
@@ -110,6 +132,15 @@ class Graff:
 
     def get_agent_infos(self) -> list[dict]:
         return json.loads(self._api.get_agent_infos())
+
+    def set_active_agent(self, agent_id: str) -> None:
+        """Select the agent for subsequent chats — a built-in ('forge'/'muse'/
+        'sage') or a custom, tool-scoped agent defined in
+        `.forge/agents/<id>.md` (its `tools:` allowlist constrains the run)."""
+        self._api.set_active_agent(agent_id)
+
+    def get_active_agent(self) -> Optional[str]:
+        return self._api.get_active_agent()
 
     # -- Auth --
 
@@ -148,17 +179,33 @@ class GraffSession:
         *,
         conversation_id: Optional[str] = None,
         model: Optional[str] = None,
+        agent: Optional[str] = None,
+        system_prompt: Optional[str] = None,
+        custom_rules: Optional[str] = None,
+        temperature: Optional[float] = None,
     ):
         self._graff = graff
         self._conversation_id = conversation_id
         self._model = model
+        self._agent = agent
+        self._system_prompt = system_prompt
+        self._custom_rules = custom_rules
+        self._temperature = temperature
 
     @property
     def conversation_id(self) -> Optional[str]:
         return self._conversation_id
 
     def send(self, prompt: str) -> Iterator[AgentEvent]:
-        for event in self._graff.chat(prompt, conversation_id=self._conversation_id, model=self._model):
+        for event in self._graff.chat(
+            prompt,
+            conversation_id=self._conversation_id,
+            model=self._model,
+            agent=self._agent,
+            system_prompt=self._system_prompt,
+            custom_rules=self._custom_rules,
+            temperature=self._temperature,
+        ):
             if event.type == "ConversationStarted" and not self._conversation_id:
                 self._conversation_id = event.data.get("conversationId")
             yield event

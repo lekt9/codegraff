@@ -120,6 +120,18 @@ where
             return Ok(McpConfig::default());
         }
 
+        // Opt-in non-interactive trust for headless / SDK use: when
+        // FORGE_MCP_TRUST_ALL is set, accept (and persist) project-local
+        // configs without prompting.
+        if std::env::var("FORGE_MCP_TRUST_ALL")
+            .map(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"))
+            .unwrap_or(false)
+        {
+            store.remember(local_path.to_path_buf(), hash);
+            self.write_trust_store(&store).await?;
+            return Ok(local);
+        }
+
         let prompt = format_trust_prompt(local_path);
         match self
             .infra
@@ -131,11 +143,16 @@ where
                 self.write_trust_store(&store).await?;
                 Ok(local)
             }
-            Some(McpTrustResponse::Reject) | None => {
+            // An explicit reject persists so we don't re-prompt next run.
+            Some(McpTrustResponse::Reject) => {
                 store.reject(local_path.to_path_buf(), hash);
                 self.write_trust_store(&store).await?;
                 Ok(McpConfig::default())
             }
+            // No interactive answer (headless / no TTY): skip loading this
+            // run but do NOT persist a reject — a non-answer must not become a
+            // sticky rejection. A later interactive run can still prompt.
+            None => Ok(McpConfig::default()),
         }
     }
 }

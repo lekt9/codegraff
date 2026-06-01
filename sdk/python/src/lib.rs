@@ -77,7 +77,7 @@ impl GraffApi {
         extra_params: Option<Vec<Vec<String>>>,
     ) -> PyResult<()> {
         let inner = self.inner.clone();
-        py.allow_threads(|| {
+        py.detach(|| {
             runtime().block_on(async {
                 let id: ProviderId = provider_id.into();
                 let init = inner
@@ -110,7 +110,7 @@ impl GraffApi {
 
     fn remove_credential(&self, py: Python<'_>, provider_id: String) -> PyResult<()> {
         let inner = self.inner.clone();
-        py.allow_threads(|| {
+        py.detach(|| {
             runtime().block_on(async {
                 let id: ProviderId = provider_id.into();
                 inner.remove_provider(&id).await.map_err(map_err)?;
@@ -121,7 +121,7 @@ impl GraffApi {
 
     fn chat(&self, py: Python<'_>, prompt: String, conversation_id: Option<String>, model: Option<String>) -> PyResult<ChatStreamHandle> {
         let inner = self.inner.clone();
-        py.allow_threads(|| {
+        py.detach(|| {
             runtime().block_on(async {
                 let conv_id = match conversation_id {
                     Some(s) => parse_conv_id(&s)?,
@@ -150,7 +150,7 @@ impl GraffApi {
 
     fn list_conversations(&self, py: Python<'_>, limit: Option<u32>) -> PyResult<String> {
         let inner = self.inner.clone();
-        py.allow_threads(|| {
+        py.detach(|| {
             runtime().block_on(async {
                 let convs = inner.get_conversations(limit.map(|n| n as usize)).await.map_err(map_err)?;
                 to_json(&convs)
@@ -160,7 +160,7 @@ impl GraffApi {
 
     fn get_conversation(&self, py: Python<'_>, id: String) -> PyResult<Option<String>> {
         let inner = self.inner.clone();
-        py.allow_threads(|| {
+        py.detach(|| {
             runtime().block_on(async {
                 let conv_id = parse_conv_id(&id)?;
                 let conv = inner.conversation(&conv_id).await.map_err(map_err)?;
@@ -174,7 +174,7 @@ impl GraffApi {
 
     fn last_conversation(&self, py: Python<'_>) -> PyResult<Option<String>> {
         let inner = self.inner.clone();
-        py.allow_threads(|| {
+        py.detach(|| {
             runtime().block_on(async {
                 let conv = inner.last_conversation().await.map_err(map_err)?;
                 match conv {
@@ -187,7 +187,7 @@ impl GraffApi {
 
     fn delete_conversation(&self, py: Python<'_>, id: String) -> PyResult<()> {
         let inner = self.inner.clone();
-        py.allow_threads(|| {
+        py.detach(|| {
             runtime().block_on(async {
                 let conv_id = parse_conv_id(&id)?;
                 inner.delete_conversation(&conv_id).await.map_err(map_err)
@@ -197,7 +197,7 @@ impl GraffApi {
 
     fn compact_conversation(&self, py: Python<'_>, id: String) -> PyResult<String> {
         let inner = self.inner.clone();
-        py.allow_threads(|| {
+        py.detach(|| {
             runtime().block_on(async {
                 let conv_id = parse_conv_id(&id)?;
                 let result = inner.compact_conversation(&conv_id).await.map_err(map_err)?;
@@ -208,7 +208,7 @@ impl GraffApi {
 
     fn get_agent_infos(&self, py: Python<'_>) -> PyResult<String> {
         let inner = self.inner.clone();
-        py.allow_threads(|| {
+        py.detach(|| {
             runtime().block_on(async {
                 let agents = inner.get_agent_infos().await.map_err(map_err)?;
                 to_json(&agents)
@@ -232,7 +232,7 @@ struct ChatStreamHandle {
 impl ChatStreamHandle {
     fn next_event(&self, py: Python<'_>) -> PyResult<Option<String>> {
         let inner = self.inner.clone();
-        py.allow_threads(|| {
+        py.detach(|| {
             runtime().block_on(async {
                 let mut guard = inner.lock().await;
                 let stream = match guard.as_mut() {
@@ -253,7 +253,7 @@ impl ChatStreamHandle {
 
     fn cancel(&self, py: Python<'_>) {
         let inner = self.inner.clone();
-        py.allow_threads(|| {
+        py.detach(|| {
             runtime().block_on(async {
                 let mut guard = inner.lock().await;
                 guard.take();

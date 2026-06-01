@@ -262,6 +262,17 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npx napi prepublish -t npm --skip-gh-release
 
+      # napi prepublish only publishes the per-triple platform packages and
+      # rewrites this package's optionalDependencies — it does NOT publish the
+      # main @codegraff/sdk package. Publish it explicitly, or npm stays on the
+      # previous version (the bug that left dhi unpublished on 0.2.3).
+      - name: Publish main @codegraff/sdk package
+        working-directory: sdk/typescript
+        env:
+          NPM_CONFIG_PROVENANCE: 'true'
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --access public
+
       - name: Summary
         run: |
           echo "Published @codegraff/sdk@${{ needs.verify-tag.outputs.version }}" >> "$GITHUB_STEP_SUMMARY"

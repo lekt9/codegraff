@@ -67,7 +67,7 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-latest
           - target: aarch64-unknown-linux-gnu
-            runner: ubuntu-latest
+            runner: ubuntu-24.04-arm   # native arm64 — QEMU emulation OOMs on the heavy agent-stack cross-build
     steps:
       - uses: actions/checkout@v4
 

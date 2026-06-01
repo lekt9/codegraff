@@ -156,6 +156,7 @@ impl AgentDefinition {
             top_k: self.top_k,
             tools: self.tools,
             reasoning: self.reasoning,
+            response_format: None,
             compact: self.compact.unwrap_or_default(),
             max_turns: self.max_turns,
             custom_rules: self.custom_rules,

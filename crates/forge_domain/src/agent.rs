@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use strum_macros::{Display as StrumDisplay, EnumString};
 
 use crate::{
-    Compact, Error, EventContext, MaxTokens, Model, ModelId, ProviderId, Result, SystemContext,
+    Compact, Error, EventContext, MaxTokens, Model, ModelId, ProviderId, ResponseFormat, Result,
+    SystemContext,
     Temperature, Template, ToolDefinition, ToolName, TopK, TopP,
 };
 
@@ -182,6 +183,14 @@ pub struct Agent {
     /// Reasoning configuration for the agent.
     pub reasoning: Option<ReasoningConfig>,
 
+    /// Optional structured-output format. When `Some(JsonSchema(..))`,
+    /// providers that support it constrain the model reply to the schema —
+    /// the SDK's JSON / structured-output mode. Set per-request via
+    /// `ChatRequest::response_format`; unset = normal text output.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[schemars(skip)]
+    pub response_format: Option<ResponseFormat>,
+
     /// Maximum number of times a tool can fail before sending the response back
     pub max_tool_failure_per_turn: Option<usize>,
 
@@ -239,6 +248,7 @@ impl Agent {
             top_k: Default::default(),
             max_tokens: Default::default(),
             reasoning: Default::default(),
+            response_format: Default::default(),
             max_tool_failure_per_turn: Default::default(),
             max_requests_per_turn: Default::default(),
             fast_mode: Default::default(),

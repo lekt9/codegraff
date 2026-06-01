@@ -41,6 +41,9 @@ impl ApplyTunableParameters {
         if let Some(verbosity) = self.agent.verbosity {
             ctx = ctx.verbosity(verbosity);
         }
+        if let Some(ref response_format) = self.agent.response_format {
+            ctx = ctx.response_format(response_format.clone());
+        }
 
         // Send only meta-tool definitions to the provider instead of all tool definitions.
         // Meta-tools (tools_list, tools_info, call_tool) allow the LLM to dynamically

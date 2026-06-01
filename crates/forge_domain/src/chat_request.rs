@@ -29,6 +29,11 @@ pub struct ChatRequest {
     /// Optional per-request sampling temperature (0.0-2.0). Defaults to `None`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub temperature_override: Option<f32>,
+    /// Optional per-request structured-output format (JSON schema). When set,
+    /// the model reply is constrained to the schema where the provider supports
+    /// it — the SDK's JSON / structured-output mode. Defaults to `None`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub response_format: Option<crate::ResponseFormat>,
 }
 
 impl ChatRequest {
@@ -40,6 +45,7 @@ impl ChatRequest {
             system_prompt_override: None,
             custom_rules_override: None,
             temperature_override: None,
+            response_format: None,
         }
     }
 }

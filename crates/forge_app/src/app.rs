@@ -200,6 +200,10 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ForgeAp
             ),
             None => agent,
         };
+        let agent = match chat.response_format.clone() {
+            Some(rf) => agent.response_format(rf),
+            None => agent,
+        };
 
         let selected_model = models.iter().find(|model| model.id == agent.model);
         let agent = agent.compaction_threshold(selected_model);

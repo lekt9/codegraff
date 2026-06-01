@@ -88,6 +88,18 @@ jobs:
           sccache: true
           manylinux: auto
           working-directory: sdk/python
+          # Host-level setup-protoc above doesn't reach the manylinux container
+          # maturin builds in; forge_repo's build.rs (prost) needs protoc INSIDE
+          # the container. Install the official release there (x86_64 + aarch64).
+          before-script-linux: |
+            set -e
+            PV=29.3
+            m=$(uname -m); [ "$m" = aarch64 ] && m=aarch_64
+            curl -fsSL "https://github.com/protocolbuffers/protobuf/releases/download/v${PV}/protoc-${PV}-linux-${m}.zip" -o /tmp/protoc.zip
+            command -v unzip >/dev/null 2>&1 || yum install -y unzip || true
+            unzip -o /tmp/protoc.zip -d /usr/local 'bin/protoc' 'include/*'
+            chmod +x /usr/local/bin/protoc
+            protoc --version
         env:
           POSTHOG_API_SECRET: ${{ secrets.POSTHOG_API_SECRET }}
           APP_VERSION: ${{ needs.verify-tag.outputs.version }}

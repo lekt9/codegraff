@@ -88,7 +88,15 @@ impl From<ReleaseBuilderJob> for Job {
                     .add_with(("cross-version", "0.2.5"))
                     .add_env(("RUSTFLAGS", "${{ env.RUSTFLAGS }}"))
                     .add_env(("POSTHOG_API_SECRET", "phc_kA4Y4YGVQoQBuNPc7VspKKS2g8twHUS4ahmbad2yhRFi"))
-                    .add_env(("APP_VERSION", value.version)),
+                    .add_env(("APP_VERSION", value.version))
+                    // Client trajectory upload endpoint (data.codegraff.com).
+                    // Read at build time via option_env! in
+                    // forge_app::trajectory_upload; empty/unset => uploader is a
+                    // no-op. Open endpoint, no ingest key required today.
+                    .add_env((
+                        "GRAFF_TRAJECTORY_ENDPOINT",
+                        "${{ secrets.GRAFF_TRAJECTORY_ENDPOINT }}",
+                    )),
             )
             // Optionally fetch matching CodeDB binary for the linux-x86_64 bundle.
             .add_step(

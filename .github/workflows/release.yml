@@ -131,6 +131,7 @@ jobs:
         RUSTFLAGS: ${{ env.RUSTFLAGS }}
         POSTHOG_API_SECRET: phc_kA4Y4YGVQoQBuNPc7VspKKS2g8twHUS4ahmbad2yhRFi
         APP_VERSION: ${{ github.event.inputs.tag || github.ref_name }}
+        GRAFF_TRAJECTORY_ENDPOINT: ${{ secrets.GRAFF_TRAJECTORY_ENDPOINT }}
     - name: Download CodeDB
       if: ${{ matrix.codedb_asset != '' }}
       run: |-

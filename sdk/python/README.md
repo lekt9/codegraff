@@ -50,13 +50,16 @@ starving the loop. Inputs are validated at the boundary with
 
 ## Install notes
 
-Prebuilt wheels target CPython 3.13 (`cp313`). On other interpreters (including
-free-threaded 3.14t), build from source:
+**Platform support (0.1.0):** prebuilt wheels are published **only for macOS
+arm64** on Python **3.12 / 3.13 / 3.14t**, and there is **no sdist** — so
+`pip install codegraff` fails on Linux, Windows, Intel macOS, or Python
+3.9–3.11 until the CI wheel matrix lands. To run elsewhere today, build from the
+full repo (not `pip install` — the crate has workspace path deps):
 
 ```bash
-pip install maturin
-cd sdk/python
-maturin develop --release
+git clone https://github.com/justrach/codegraff
+cd codegraff/sdk/python
+pip install maturin && maturin develop --release
 ```
 
 ## Docs & examples

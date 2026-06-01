@@ -24,14 +24,29 @@ process.
 pip install codegraff
 ```
 
-Prebuilt wheels are published for CPython 3.13 (`cp313`). On other interpreters
-— including free-threaded 3.14t, which the turboAPI example needs — build from
-source against your virtualenv:
+> **Platform support (0.1.0).** Prebuilt wheels are currently published **only
+> for macOS Apple Silicon (arm64)** on Python **3.12 / 3.13 / 3.14t**. There is
+> **no sdist**, so on any other target `pip install codegraff` fails with "no
+> matching distribution" — including **Linux, Windows, Intel macOS, and Python
+> 3.9–3.11** (even on Apple Silicon). The full wheel matrix is published from
+> CI; until it lands, build from source (below).
+
+| Target | Status |
+|---|---|
+| macOS arm64 · Python 3.12 / 3.13 / 3.14t | ✅ on PyPI |
+| Linux · Windows · macOS x86_64 | ⏳ via CI wheel matrix |
+| Python 3.9 / 3.10 / 3.11 | ⏳ via CI wheel matrix |
+
+### Build from source
+
+The crate depends on sibling workspace crates (`../../crates/*`) that can't be
+vendored into an sdist, so `pip install` can't build it on an unsupported
+target. Build from the **full repository** with maturin (needs a Rust toolchain):
 
 ```bash
-pip install maturin
-cd sdk/python            # where pyproject.toml lives
-maturin develop --release
+git clone https://github.com/justrach/codegraff
+cd codegraff/sdk/python
+pip install maturin && maturin develop --release
 ```
 
 The native module is `codegraff._native`; you import everything from the

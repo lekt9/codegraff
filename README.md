@@ -163,6 +163,8 @@ sandboxes, and Next.js integration are all covered in the
 pip install codegraff
 ```
 
+> **Heads-up:** 0.1.0 ships **macOS arm64 wheels for Python 3.12 / 3.13 / 3.14t** only (no sdist) — Linux, Windows, Intel macOS, and Python 3.9–3.11 arrive via the CI wheel matrix. See the [Python guide](docs/sdk/python.md#install) for building from source meanwhile.
+
 ```python
 from codegraff import Graff
 

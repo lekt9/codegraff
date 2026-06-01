@@ -26,7 +26,9 @@ import {
 } from "@/components/ui/DropdownMenu";
 import { Input } from "@/components/ui/Input";
 import { Textarea } from "@/components/ui/Textarea";
+import { CommandAutocomplete } from "@/components/CommandAutocomplete";
 import { useAutosizeTextarea } from "@/hooks/useAutosizeTextarea";
+import { useCommandAutocomplete } from "@/hooks/useCommandAutocomplete";
 import { usePromptModelPicker } from "@/hooks/usePromptModelPicker";
 import { cn } from "@/utils/cn";
 import { formatReasoningEffortLabel } from "@/utils/reasoning";
@@ -41,6 +43,8 @@ export function PromptInputCard({
   promptSettings,
   promptDraft,
   isInputDisabled = false,
+  workspacePath,
+  onCommandSelect,
   setPlanningMode,
   setPromptDraft,
   stopPrompt,
@@ -74,6 +78,25 @@ export function PromptInputCard({
     updatePromptSettings,
   });
 
+  function handleAutocompleteSelect(command: Parameters<typeof onCommandSelect>[0]) {
+    // The model picker lives in this component, so handle `/model` here rather
+    // than routing it up.
+    if (command.name === "model") {
+      setPromptDraft("");
+      handleModelMenuOpenChange(true);
+      return;
+    }
+    onCommandSelect(command);
+  }
+
+  const commandAutocomplete = useCommandAutocomplete({
+    promptDraft,
+    setPromptDraft,
+    workspacePath,
+    enabled: canCompose && !isInputDisabled,
+    onSelect: handleAutocompleteSelect,
+  });
+
   useAutosizeTextarea(textareaRef, promptDraft);
 
   function handleSubmit() {
@@ -98,7 +121,15 @@ export function PromptInputCard({
   }
 
   return (
-    <div className="mx-auto w-full max-w-3xl">
+    <div className="relative mx-auto w-full max-w-3xl">
+      {commandAutocomplete.isOpen ? (
+        <CommandAutocomplete
+          items={commandAutocomplete.items}
+          activeIndex={commandAutocomplete.activeIndex}
+          onHighlight={commandAutocomplete.setActiveIndex}
+          onPick={commandAutocomplete.pick}
+        />
+      ) : null}
       <Card
         className={cn(
           "relative gap-0 rounded-2xl border border-foreground/5 bg-background/50 p-2 transition-colors transition-shadow ring-0",
@@ -119,6 +150,9 @@ export function PromptInputCard({
             value={promptDraft}
             onChange={(event) => setPromptDraft(event.target.value)}
             onKeyDown={(event) => {
+              if (commandAutocomplete.handleKeyDown(event)) {
+                return;
+              }
               if (
                 event.key === "Enter" &&
                 (event.metaKey || event.ctrlKey) &&

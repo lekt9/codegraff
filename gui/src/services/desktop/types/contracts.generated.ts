@@ -112,3 +112,52 @@ export type TerminalOutputEvent = { terminalId: string, data: string, };
 export type TerminalExitEvent = { terminalId: string, exitCode: number | null, signal: string | null, };
 
 export type TerminalErrorEvent = { terminalId: string, message: string, };
+
+export type CommandKind = "builtin" | "agent" | "workflow";
+
+export type CommandDescriptor = {
+/**
+ * Canonical command name (without the leading slash).
+ */
+name: string,
+/**
+ * Short, human-readable usage description.
+ */
+usage: string,
+/**
+ * Alternate names that also resolve to this command.
+ */
+aliases: Array<string>,
+/**
+ * Origin of the command.
+ */
+kind: CommandKind,
+/**
+ * Optional payload: agent id for `Agent`, prompt text for `Workflow`.
+ */
+value: string | null,
+/**
+ * True for the agent-switch shorthands (`act`/`plan`/`sage`).
+ */
+isAgentSwitch: boolean, };
+
+export type CommandRunResult = {
+/**
+ * Heading for the result dialog.
+ */
+title: string,
+/**
+ * Informational text to display in a dialog (monospace). `None` when the
+ * command mutated state instead of producing output.
+ */
+body: string | null,
+/**
+ * A refreshed session snapshot to apply when the command changed state
+ * (e.g. compaction, rename).
+ */
+snapshot: SessionSnapshot | null,
+/**
+ * A filesystem path the command wrote to (e.g. `/dump`), surfaced to the
+ * user so they can locate the output.
+ */
+savedPath: string | null, };

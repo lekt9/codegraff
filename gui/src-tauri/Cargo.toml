@@ -35,6 +35,7 @@ forge_config = { path = "../../crates/forge_config" }
 forge_domain = { path = "../../crates/forge_domain" }
 forge_eventsource = { path = "../../crates/forge_eventsource" }
 forge_infra = { path = "../../crates/forge_infra" }
+forge_main = { path = "../../crates/forge_main" }
 forge_repo = { path = "../../crates/forge_repo" }
 forge_services = { path = "../../crates/forge_services" }
 log = "0.4"

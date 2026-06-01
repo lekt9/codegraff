@@ -1,6 +1,9 @@
 export type {
   ChatHandoffTarget,
   ChatBinding,
+  CommandDescriptor,
+  CommandKind,
+  CommandRunResult,
   CommitGitChangesInput,
   CheckoutGitBranchInput,
   CloneRepositoryInput,

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Codegraff">
+  <!-- macOS-style rounded squircle with transparent margin, warm-graphite light background -->
+  <rect x="100" y="100" width="824" height="824" rx="180" ry="180" fill="#faf8f3"/>
+  <!-- Graph glyph (from the brand mark), centered and scaled, in the light-theme accent -->
+  <g transform="translate(512 512) scale(1.6) translate(-260 -244)" fill="none" stroke="#c77d20" stroke-width="26" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M160 348 300 250 360 140"/>
+    <circle cx="160" cy="348" r="42" fill="#c77d20" stroke="none"/>
+    <circle cx="300" cy="250" r="46" fill="#c77d20" stroke="none"/>
+    <circle cx="360" cy="140" r="42" fill="#c77d20" stroke="none"/>
+  </g>
+</svg>

@@ -1,8 +1,12 @@
+import { useCallback } from "react";
+
 import { useSettingsNavigation } from "@/app/settingsNavigationContext";
+import { CommandResultDialog } from "@/components/CommandResultDialog";
 import { FollowupComposer } from "@/components/FollowupComposer";
 import { PromptActionAlert } from "@/components/PromptActionAlert";
 import { PromptInputCard } from "@/components/PromptInputCard";
 import { usePrompt } from "@/hooks/usePrompt";
+import { useCommandRouter } from "@/hooks/useCommandRouter";
 import { useConversationSession } from "@/hooks/useSession";
 import type { ChatBinding } from "@/services/desktop/types/contracts";
 
@@ -28,6 +32,19 @@ export function NewChatPromptSection({
     updatePromptSettings,
   } = usePrompt(binding);
   const { openProviderSettings } = useSettingsNavigation();
+  const {
+    workspacePath,
+    handleCommandSelect,
+    trySubmitAsCommand,
+    commandResult,
+    dismissCommandResult,
+  } = useCommandRouter(binding);
+  const handleSubmit = useCallback(async () => {
+    if (trySubmitAsCommand(promptDraft)) {
+      return;
+    }
+    await submitPrompt();
+  }, [promptDraft, submitPrompt, trySubmitAsCommand]);
   const showProviderSetupPrompt =
     hasCurrentWorkspace &&
     promptSettings != null &&
@@ -67,11 +84,17 @@ export function NewChatPromptSection({
         promptDraft={promptDraft}
         promptSettings={promptSettings}
         isInputDisabled={showProviderSetupPrompt}
+        workspacePath={workspacePath}
+        onCommandSelect={handleCommandSelect}
         setPlanningMode={setPlanningMode}
         setPromptDraft={setPromptDraft}
         stopPrompt={stopPrompt}
-        submitPrompt={submitPrompt}
+        submitPrompt={handleSubmit}
         updatePromptSettings={updatePromptSettings}
+      />
+      <CommandResultDialog
+        result={commandResult}
+        onClose={dismissCommandResult}
       />
     </>
   );

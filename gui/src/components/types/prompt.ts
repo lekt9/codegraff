@@ -1,5 +1,6 @@
 import type {
   ChatBinding,
+  CommandDescriptor,
   FollowupRequest,
   PromptSettings,
 } from "@/services/desktop/types/contracts";
@@ -31,6 +32,8 @@ export interface PromptInputCardProps {
   promptSettings: PromptSettings | null;
   promptDraft: string;
   isInputDisabled?: boolean;
+  workspacePath?: string | null;
+  onCommandSelect: (command: CommandDescriptor) => void;
   setPlanningMode: (value: boolean) => void;
   setPromptDraft: (value: string) => void;
   stopPrompt: () => Promise<void>;

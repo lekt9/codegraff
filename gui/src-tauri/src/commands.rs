@@ -1,5 +1,6 @@
 use crate::dto::{
-    ChatBindingDto, CheckoutGitBranchInput, CloneRepositoryInput, CommitGitChangesInput,
+    ChatBindingDto, CheckoutGitBranchInput, CloneRepositoryInput, CommandDescriptorDto,
+    CommandRunResultDto, CommitGitChangesInput,
     CompleteProviderAuthInput, CreateGitBranchInput, CreateSavedWorkspaceInput,
     FollowupResponseDto, HandoffChatInput, PromptSettingsDto, ProviderAuthSessionDto,
     ProviderSummaryDto, QuickStartProjectInput, QuickStartVisibility, RemoveProviderInput,
@@ -139,6 +140,18 @@ pub(crate) async fn remove_provider(
 }
 
 #[tauri::command]
+pub(crate) async fn list_commands(
+    workspace_path: Option<String>,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<Vec<CommandDescriptorDto>, String> {
+    state
+        .manager
+        .list_commands(workspace_path)
+        .await
+        .map_err(map_command_error)
+}
+
+#[tauri::command]
 pub(crate) async fn send_prompt(
     input: SendPromptInput,
     state: tauri::State<'_, DesktopState>,
@@ -146,6 +159,33 @@ pub(crate) async fn send_prompt(
     state
         .manager
         .send_prompt(input)
+        .await
+        .map_err(map_command_error)
+}
+
+#[tauri::command]
+pub(crate) async fn run_slash_command(
+    name: String,
+    args: Vec<String>,
+    workspace_path: Option<String>,
+    conversation_id: Option<String>,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<CommandRunResultDto, String> {
+    state
+        .manager
+        .run_command(name, args, workspace_path, conversation_id)
+        .await
+        .map_err(map_command_error)
+}
+
+#[tauri::command]
+pub(crate) async fn compact_conversation(
+    input: ChatBindingDto,
+    state: tauri::State<'_, DesktopState>,
+) -> Result<SessionSnapshotDto, String> {
+    state
+        .manager
+        .compact_conversation(input.workspace_path, input.conversation_id)
         .await
         .map_err(map_command_error)
 }

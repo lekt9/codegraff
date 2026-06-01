@@ -1,9 +1,9 @@
 pub mod banner;
 mod cli;
 mod clipboard;
-mod debug;
 mod completer;
 mod conversation_selector;
+mod debug;
 mod display_constants;
 mod editor;
 mod error;
@@ -32,6 +32,7 @@ mod update;
 use std::sync::LazyLock;
 
 pub use cli::{Cli, ListCommand, ListCommandGroup, TopLevelCommand};
+pub use model::{AppCommand, CommandSpec, builtin_command_catalog};
 pub use sandbox::Sandbox;
 pub use title_display::*;
 pub use ui::UI;

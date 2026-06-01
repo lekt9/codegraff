@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use anyhow::Context;
 use codegraff_gui_lib::dto::{
     ChatBindingDto, ChatHandoffTargetDto, CheckoutGitBranchInput, CloneRepositoryInput,
-    CommitGitChangesInput, CompleteProviderAuthInput, ConversationSessionSummaryDto,
+    CommandDescriptorDto, CommandKindDto, CommandRunResultDto, CommitGitChangesInput,
+    CompleteProviderAuthInput, ConversationSessionSummaryDto,
     ConversationViewSnapshotDto, CreateGitBranchInput, CreateSavedWorkspaceInput, FileOperationDto,
     FollowupKind, FollowupOptionDto, FollowupRequestDto, FollowupResponseDto, GitWorkspaceKindDto,
     HandoffChatInput, OutputPreviewDto, PromptModelOptionDto, PromptSettingsDto,
@@ -83,6 +84,9 @@ fn main() -> anyhow::Result<()> {
         export_decl::<TerminalOutputEventDto>(&config),
         export_decl::<TerminalExitEventDto>(&config),
         export_decl::<TerminalErrorEventDto>(&config),
+        export_decl::<CommandKindDto>(&config),
+        export_decl::<CommandDescriptorDto>(&config),
+        export_decl::<CommandRunResultDto>(&config),
     ];
 
     let body = declarations
@@ -103,10 +107,19 @@ fn main() -> anyhow::Result<()> {
 fn export_decl<T: TS>(config: &Config) -> anyhow::Result<String> {
     let declaration = T::decl(config);
     let trimmed = declaration.trim();
+    let declaration = if trimmed.starts_with("export ") {
+        trimmed.to_string()
+    } else {
+        format!("export {trimmed}")
+    };
 
-    if trimmed.starts_with("export ") {
-        return Ok(trimmed.to_string());
-    }
+    Ok(trim_trailing_whitespace(&declaration))
+}
 
-    Ok(format!("export {trimmed}"))
+fn trim_trailing_whitespace(value: &str) -> String {
+    value
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
 }

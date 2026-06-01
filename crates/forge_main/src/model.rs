@@ -801,6 +801,71 @@ impl AppCommand {
             AppCommand::Forge | AppCommand::Muse | AppCommand::Sage
         )
     }
+
+    /// Returns the command aliases (the clap `#[command(alias = ...)]` names).
+    /// Kept in sync by hand with the enum attributes above; used by external
+    /// consumers such as the desktop GUI to support alias autocompletion.
+    pub fn aliases(&self) -> &'static [&'static str] {
+        match self {
+            AppCommand::Config => &["env", "e"],
+            AppCommand::ConfigModel => &["cm"],
+            AppCommand::ConfigReload => &["cr", "model-reset", "mr"],
+            AppCommand::ReasoningEffort => &["re"],
+            AppCommand::ConfigReasoningEffort => &["cre"],
+            AppCommand::ConfigCommitModel => &["ccm"],
+            AppCommand::ConfigSuggestModel => &["csm"],
+            AppCommand::ConfigEdit => &["ce"],
+            AppCommand::Edit { .. } => &["ed"],
+            AppCommand::Suggest { .. } => &["s"],
+            AppCommand::WorkspaceSync => &["sync"],
+            AppCommand::WorkspaceStatus => &["sync-status"],
+            AppCommand::WorkspaceInfo => &["sync-info"],
+            AppCommand::WorkspaceInit => &["sync-init"],
+            AppCommand::Forge => &["act"],
+            AppCommand::Muse => &["plan"],
+            AppCommand::Model => &["m"],
+            AppCommand::Tools => &["t"],
+            AppCommand::Agent => &["a"],
+            AppCommand::Login => &["provider", "provider-login"],
+            AppCommand::Conversations { .. } => &["conversations", "c"],
+            AppCommand::Retry => &["r"],
+            _ => &[],
+        }
+    }
+}
+
+/// A plain, owned description of a built-in REPL command, suitable for handing
+/// to external consumers (e.g. the desktop GUI) without exposing the
+/// `AppCommand` enum or pulling `strum` into their dependency tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandSpec {
+    /// Canonical command name without a command prefix.
+    pub name: String,
+    /// User-facing usage summary for command selection surfaces.
+    pub usage: String,
+    /// Alternate names that resolve to the same command.
+    pub aliases: Vec<String>,
+    /// Whether this command switches the active operating agent.
+    pub is_agent_switch: bool,
+}
+
+/// Returns the canonical list of user-facing built-in commands — the same set
+/// the REPL exposes for completion (`AppCommand::iter()` minus internal/meta
+/// variants). Stays in lock-step with the `AppCommand` enum.
+pub fn builtin_command_catalog() -> Vec<CommandSpec> {
+    AppCommand::iter()
+        .filter(|command| !command.is_internal())
+        .map(|command| CommandSpec {
+            name: command.name().to_string(),
+            usage: command.usage().to_string(),
+            aliases: command
+                .aliases()
+                .iter()
+                .map(|alias| alias.to_string())
+                .collect(),
+            is_agent_switch: command.is_agent_switch(),
+        })
+        .collect()
 }
 #[cfg(test)]
 mod tests {

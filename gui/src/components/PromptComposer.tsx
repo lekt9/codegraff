@@ -1,5 +1,9 @@
+import { useCallback } from "react";
+
 import { useConversationSession } from "../hooks/useSession";
 import { usePrompt } from "../hooks/usePrompt";
+import { useCommandRouter } from "../hooks/useCommandRouter";
+import { CommandResultDialog } from "./CommandResultDialog";
 import { FollowupComposer } from "./FollowupComposer";
 import { PromptActionAlert } from "./PromptActionAlert";
 import { PromptInputCard } from "./PromptInputCard";
@@ -24,8 +28,22 @@ export function PromptComposer({ binding }: PromptComposerProps) {
   } = usePrompt(binding);
   const { todos } = useConversationSession(binding);
   const { openProviderSettings } = useSettingsNavigation();
+  const {
+    workspacePath,
+    handleCommandSelect,
+    trySubmitAsCommand,
+    commandResult,
+    dismissCommandResult,
+  } = useCommandRouter(binding);
   const requiresProviderSetup =
     promptSettings != null && promptSettings.availableModels.length === 0;
+
+  const handleSubmit = useCallback(async () => {
+    if (trySubmitAsCommand(promptDraft)) {
+      return;
+    }
+    await submitPrompt();
+  }, [promptDraft, submitPrompt, trySubmitAsCommand]);
 
   return (
     <div className="px-6 pb-6">
@@ -53,14 +71,20 @@ export function PromptComposer({ binding }: PromptComposerProps) {
             promptSettings={promptSettings}
             promptDraft={promptDraft}
             isInputDisabled={requiresProviderSetup}
+            workspacePath={workspacePath}
+            onCommandSelect={handleCommandSelect}
             setPlanningMode={setPlanningMode}
             setPromptDraft={setPromptDraft}
             stopPrompt={stopPrompt}
-            submitPrompt={submitPrompt}
+            submitPrompt={handleSubmit}
             updatePromptSettings={updatePromptSettings}
           />
         </>
       )}
+      <CommandResultDialog
+        result={commandResult}
+        onClose={dismissCommandResult}
+      />
     </div>
   );
 }

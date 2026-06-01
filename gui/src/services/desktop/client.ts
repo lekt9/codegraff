@@ -14,6 +14,8 @@ import type {
   ChatBinding,
   CloneRepositoryInput,
   CompleteProviderAuthInput,
+  CommandDescriptor,
+  CommandRunResult,
   CommitGitChangesInput,
   CreateSavedWorkspaceInput,
   CreateGitBranchInput,
@@ -98,6 +100,14 @@ export function listProviders(
   });
 }
 
+export function listCommands(
+  workspacePath?: string | null,
+): Promise<CommandDescriptor[]> {
+  return invokeCommand("list_commands", {
+    workspacePath: workspacePath ?? null,
+  });
+}
+
 export function selectConversation(
   workspacePath: string,
   conversationId: string,
@@ -136,6 +146,26 @@ export function sendPrompt(input: SendPromptInput): Promise<SessionSnapshot> {
 
 export function stopPrompt(input: ChatBinding): Promise<void> {
   return invokeCommand("stop_prompt", { input });
+}
+
+export function compactConversation(
+  input: ChatBinding,
+): Promise<SessionSnapshot> {
+  return invokeCommand("compact_conversation", { input });
+}
+
+export function runSlashCommand(input: {
+  name: string;
+  args: string[];
+  workspacePath?: string | null;
+  conversationId?: string | null;
+}): Promise<CommandRunResult> {
+  return invokeCommand("run_slash_command", {
+    name: input.name,
+    args: input.args,
+    workspacePath: input.workspacePath ?? null,
+    conversationId: input.conversationId ?? null,
+  });
 }
 
 export function updatePromptSettings(

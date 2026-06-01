@@ -1,5 +1,6 @@
 mod activity;
 mod chat;
+mod command;
 mod followup;
 mod runtime;
 mod session;
@@ -8,6 +9,7 @@ mod terminal;
 pub use activity::{FileOperationDto, OutputPreviewDto, ToolCallDetailDto, ToolResultDetailDto};
 pub(crate) use activity::{map_tool_call_detail, map_tool_result_detail, summarize_tool_result};
 pub use chat::{ChatEventDto, ChatEventKind, StatusCategoryDto, map_chat_response};
+pub use command::{CommandDescriptorDto, CommandKindDto, CommandRunResultDto};
 pub use followup::{FollowupKind, FollowupOptionDto, FollowupRequestDto, FollowupResponseDto};
 pub use runtime::{
     ChatHandoffTargetDto, CheckoutGitBranchInput, CloneRepositoryInput, CommitGitChangesInput,

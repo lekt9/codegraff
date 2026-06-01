@@ -22,7 +22,8 @@ use uuid::Uuid;
 use crate::bridge::emitter::UiEventEmitter;
 use crate::bridge::followup::FollowupBridge;
 use crate::dto::{
-    ChatBindingDto, CompleteProviderAuthInput, CreateSavedWorkspaceInput, FollowupRequestDto,
+    ChatBindingDto, CommandDescriptorDto, CommandKindDto, CommandRunResultDto,
+    CompleteProviderAuthInput, CreateSavedWorkspaceInput, FollowupRequestDto,
     FollowupResponseDto, PromptModelOptionDto, PromptSettingsDto, ProviderAuthMethodDto,
     ProviderAuthMethodKindDto, ProviderAuthSessionDto, ProviderAuthSessionKindDto,
     ProviderOAuthCallbackDto, ProviderSummaryDto, ProviderUrlParamDto, RemoveProviderInput,
@@ -629,6 +630,25 @@ impl RuntimeManager {
         .await
     }
 
+    /// Compacts the context of the given conversation (the `/compact` command)
+    /// and reloads it so the snapshot reflects the compacted history.
+    pub async fn compact_conversation(
+        &self,
+        workspace_path: String,
+        conversation_id: String,
+    ) -> anyhow::Result<SessionSnapshotDto> {
+        self.with_recorded_ui_error(async {
+            let workspace_path = canonicalize_workspace_path(PathBuf::from(workspace_path))?;
+            let runtime = self.ensure_workspace_runtime(&workspace_path).await?;
+            let parsed = ConversationId::parse(&conversation_id)?;
+            runtime.api.compact_conversation(&parsed).await?;
+            self.reload_conversation_from_persistence(&workspace_path, &conversation_id, None)
+                .await?;
+            self.emit_current_snapshot().await
+        })
+        .await
+    }
+
     pub async fn create_managed_chat(&self) -> anyhow::Result<SessionSnapshotDto> {
         self.with_recorded_ui_error(async {
             let workspace_path = self.projects.create_managed_chat_workspace()?;
@@ -1185,6 +1205,226 @@ impl RuntimeManager {
         let runtime = self.ensure_workspace_runtime(workspace_path).await?;
         self.refresh_workspace_conversations(workspace_path).await?;
         Ok(runtime)
+    }
+
+    /// Returns the full set of autocompletable graff commands: the built-in
+    /// REPL commands (sourced directly from `forge_main`'s `AppCommand` so the
+    /// list never drifts) plus any dynamic workflow and agent commands for the
+    /// active workspace. If no runtime can be resolved, only the built-ins are
+    /// returned.
+    pub async fn list_commands(
+        &self,
+        workspace_path: Option<String>,
+    ) -> anyhow::Result<Vec<CommandDescriptorDto>> {
+        let mut commands: Vec<CommandDescriptorDto> = forge_main::builtin_command_catalog()
+            .into_iter()
+            .map(|spec| {
+                // The REPL enum's canonical names for the agent-switch shortcuts
+                // are `forge`/`muse`, but users know them by their command names
+                // `act`/`plan`. Present those as primary in the GUI and keep the
+                // enum name as the alias.
+                let (name, aliases) = match spec.name.as_str() {
+                    "forge" => ("act".to_string(), vec!["forge".to_string()]),
+                    "muse" => ("plan".to_string(), vec!["muse".to_string()]),
+                    _ => (spec.name, spec.aliases),
+                };
+                CommandDescriptorDto {
+                    name,
+                    usage: spec.usage,
+                    aliases,
+                    kind: CommandKindDto::Builtin,
+                    value: None,
+                    is_agent_switch: spec.is_agent_switch,
+                }
+            })
+            .collect();
+
+        if let Ok(scope) = self.resolve_provider_runtime_scope(workspace_path).await {
+            if let Ok(runtime) = self.provider_runtime(&scope).await {
+                if let Ok(workflow) = runtime.api.get_commands().await {
+                    for command in workflow {
+                        commands.push(CommandDescriptorDto {
+                            name: command.name,
+                            usage: command.description,
+                            aliases: Vec::new(),
+                            kind: CommandKindDto::Workflow,
+                            value: command.prompt,
+                            is_agent_switch: false,
+                        });
+                    }
+                }
+
+                if let Ok(agents) = runtime.api.get_agent_infos().await {
+                    for agent in agents {
+                        let id = agent.id.as_str().to_string();
+                        let title = agent.title.clone().unwrap_or_else(|| id.clone());
+                        commands.push(CommandDescriptorDto {
+                            name: format!("agent-{id}"),
+                            usage: format!("Switch to {title} agent"),
+                            aliases: Vec::new(),
+                            kind: CommandKindDto::Agent,
+                            value: Some(id),
+                            is_agent_switch: true,
+                        });
+                    }
+                }
+            }
+        }
+
+        Ok(commands)
+    }
+
+    /// Executes a slash-command whose behaviour lives in the backend and returns
+    /// a result the GUI can surface (informational text, a refreshed snapshot,
+    /// or a saved-file path). Interactive commands are routed to GUI affordances
+    /// on the frontend and never reach here.
+    pub async fn run_command(
+        &self,
+        name: String,
+        args: Vec<String>,
+        workspace_path: Option<String>,
+        conversation_id: Option<String>,
+    ) -> anyhow::Result<CommandRunResultDto> {
+        self.with_recorded_ui_error(async {
+            let canonical_workspace = match workspace_path {
+                Some(path) => Some(canonicalize_workspace_path(PathBuf::from(path))?),
+                None => None,
+            };
+
+            let require_workspace = || -> anyhow::Result<String> {
+                canonical_workspace
+                    .clone()
+                    .context("This command requires an open workspace.")
+            };
+
+            // Resolve an API handle (workspace runtime if available, else a
+            // transient one) for read-only commands.
+            let runtime = {
+                let scope = self
+                    .resolve_provider_runtime_scope(canonical_workspace.clone())
+                    .await?;
+                self.provider_runtime(&scope).await?
+            };
+
+            let text = |title: &str, body: String| CommandRunResultDto {
+                title: title.to_string(),
+                body: Some(body),
+                snapshot: None,
+                saved_path: None,
+            };
+
+            let result = match name.as_str() {
+                "help" => {
+                    let body = forge_main::builtin_command_catalog()
+                        .iter()
+                        .map(|spec| format!("/{:<22} {}", spec.name, spec.usage))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    text("Commands", body)
+                }
+                "usage" => {
+                    let usage = runtime.api.user_usage().await?;
+                    text("Usage", format!("{usage:#?}"))
+                }
+                "tools" => {
+                    let tools = runtime.api.get_tools().await?;
+                    text("Tools", format!("{tools:#?}"))
+                }
+                "skill" => {
+                    let skills = runtime.api.get_skills().await?;
+                    let body = if skills.is_empty() {
+                        "No skills available.".to_string()
+                    } else {
+                        skills
+                            .iter()
+                            .map(|skill| format!("• {} — {}", skill.name, skill.description))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    };
+                    text("Skills", body)
+                }
+                "info" => {
+                    let config = runtime.api.get_session_config().await;
+                    text("Info", format!("{config:#?}"))
+                }
+                "workspace-status" | "sync-status" => {
+                    let path = require_workspace()?;
+                    let statuses = runtime.api.get_workspace_status(PathBuf::from(path)).await?;
+                    text("Workspace status", format!("{statuses:#?}"))
+                }
+                "workspace-info" | "sync-info" => {
+                    let path = require_workspace()?;
+                    let info = runtime.api.get_workspace_info(PathBuf::from(path)).await?;
+                    text("Workspace info", format!("{info:#?}"))
+                }
+                "workspace-init" | "sync-init" => {
+                    let path = require_workspace()?;
+                    let id = runtime.api.init_workspace(PathBuf::from(path)).await?;
+                    text("Workspace initialized", format!("Workspace id: {id:?}"))
+                }
+                "trace" => {
+                    let conversation_id = conversation_id
+                        .clone()
+                        .context("Open a conversation to trace it.")?;
+                    let events = runtime
+                        .api
+                        .list_trajectory(&ConversationId::parse(&conversation_id)?)
+                        .await?;
+                    text("Trace", format!("{events:#?}"))
+                }
+                "dump" => {
+                    let path = require_workspace()?;
+                    let conversation_id = conversation_id
+                        .clone()
+                        .context("Open a conversation to dump it.")?;
+                    let conversation = runtime
+                        .api
+                        .conversation(&ConversationId::parse(&conversation_id)?)
+                        .await?
+                        .context("Conversation not found.")?;
+                    let json = serde_json::to_string_pretty(&conversation)?;
+                    let file = PathBuf::from(&path)
+                        .join(format!("graff-dump-{conversation_id}.json"));
+                    std::fs::write(&file, json)
+                        .with_context(|| format!("Failed to write {}", file.display()))?;
+                    CommandRunResultDto {
+                        title: "Conversation dumped".to_string(),
+                        body: None,
+                        snapshot: None,
+                        saved_path: Some(file.to_string_lossy().into_owned()),
+                    }
+                }
+                "rename" => {
+                    let path = require_workspace()?;
+                    let conversation_id = conversation_id
+                        .clone()
+                        .context("Open a conversation to rename it.")?;
+                    let title = args.join(" ").trim().to_string();
+                    if title.is_empty() {
+                        anyhow::bail!("Usage: /rename <name>");
+                    }
+                    runtime
+                        .api
+                        .rename_conversation(&ConversationId::parse(&conversation_id)?, title)
+                        .await?;
+                    self.reload_conversation_from_persistence(&path, &conversation_id, None)
+                        .await?;
+                    let snapshot = self.emit_current_snapshot().await?;
+                    CommandRunResultDto {
+                        title: "Conversation renamed".to_string(),
+                        body: None,
+                        snapshot: Some(snapshot),
+                        saved_path: None,
+                    }
+                }
+                other => {
+                    anyhow::bail!("'/{other}' is not supported in the GUI yet.");
+                }
+            };
+
+            Ok(result)
+        })
+        .await
     }
 
     async fn resolve_provider_runtime_scope(

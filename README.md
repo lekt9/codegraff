@@ -1,6 +1,9 @@
 # CodeGraff
 
-CodeGraff is the terminal-first coding agent stack. The public CLI is **Graff** and the command you run is `graff`.
+CodeGraff is the terminal-first coding agent stack. The public CLI is **Graff**
+and the command you run is `graff`. The same agent core also ships as
+**embeddable SDKs** for TypeScript/Node and Python, so you can run CodeGraff
+in-process from your own apps.
 
 The local workflow is built around:
 
@@ -11,6 +14,13 @@ The local workflow is built around:
 | `codedb` | Local code intelligence and MCP server integration |
 | zsh `:` commands | Fast shell-native prompt routing to Graff |
 
+And as libraries:
+
+| SDK | Package | Guide |
+|---|---|---|
+| TypeScript / Node | [`@codegraff/sdk`](https://www.npmjs.com/package/@codegraff/sdk) | [docs/sdk/typescript.md](docs/sdk/typescript.md) |
+| Python | `codegraff` | [docs/sdk/python.md](docs/sdk/python.md) |
+
 ```bash
 curl -fsSL https://github.com/justrach/codegraff/releases/latest/download/install.sh | sh
 ```
@@ -19,6 +29,7 @@ curl -fsSL https://github.com/justrach/codegraff/releases/latest/download/instal
 
 - [Install](#install)
 - [Quickstart](#quickstart)
+- [SDKs](#sdks)
 - [What changed in the Graff rename](#what-changed-in-the-graff-rename)
 - [Shell `:` workflow](#shell--workflow)
 - [Graff CLI](#graff-cli)
@@ -96,6 +107,80 @@ If the `:` shortcut does not respond, reload the shell and retry:
 exec zsh
 : hey there
 ```
+
+## SDKs
+
+The CodeGraff agent isn't just a CLI — it embeds. Both SDKs run the agent
+**in-process** through native bindings (no server, daemon, or subprocess), so
+first-token latency is in milliseconds. They read the same provider config and
+auth store the `graff` CLI uses, so there's zero migration if you already use
+it, and both validate their inputs at the boundary with
+[dhi](https://github.com/justrach/dhi).
+
+### TypeScript / Node — [`@codegraff/sdk`](https://www.npmjs.com/package/@codegraff/sdk)
+
+```bash
+npm install @codegraff/sdk
+```
+
+```ts
+import { runAgent } from "@codegraff/sdk";
+
+for await (const ev of runAgent({ prompt: "explain monads in 3 sentences" })) {
+  if (ev.type === "TaskMessage" && ev.content.kind === "Markdown") {
+    process.stdout.write(ev.content.text);
+  }
+}
+```
+
+For long-lived apps, configure BYOK once and reuse it:
+
+```ts
+import { Graff } from "@codegraff/sdk";
+
+const graff = await Graff.init({
+  provider: "codegraff",
+  apiKey: process.env.CODEGRAFF_API_KEY!,
+  model: "deepseek-v4-pro",
+});
+
+for await (const ev of graff.chat({ prompt: "write a haiku about rust" })) {
+  if (ev.type === "TaskMessage" && ev.content.kind === "Markdown") {
+    process.stdout.write(ev.content.text);
+  }
+}
+```
+
+Multi-turn sessions, per-call mouldable prompts (`systemPrompt` / `customRules` /
+`temperature`), conversation management, MCP config, observability, cloud
+sandboxes, and Next.js integration are all covered in the
+**[TypeScript guide](docs/sdk/typescript.md)**. Source + examples:
+[`sdk/typescript/`](sdk/typescript) (including a [Next.js example app](sdk/typescript/example)).
+
+### Python — `codegraff`
+
+```bash
+pip install codegraff
+```
+
+```python
+from codegraff import Graff
+
+graff = Graff(
+    provider="codegraff",
+    api_key=os.environ["CODEGRAFF_API_KEY"],
+    model="deepseek-v4-pro",
+)
+
+for ev in graff.chat("explain monads in 3 sentences"):
+    if ev.type == "TaskMessage" and ev.data.get("content", {}).get("kind") == "Markdown":
+        print(ev.data["content"]["text"], end="", flush=True)
+```
+
+The Python API is idiomatic — a plain constructor and **synchronous** generators
+(`for ev in …`). Sessions, conversation management, sandboxes, and a turboAPI
+HTTP example are covered in the **[Python guide](docs/sdk/python.md)**. Source +
+example: [`sdk/python/`](sdk/python).
 
 ## What changed in the Graff rename
 
@@ -418,3 +503,25 @@ Run crate checks:
 cargo check -p forge_main
 cargo clippy -p forge_main --all-targets -- -D warnings
 ```
+
+### SDKs
+
+Build the TypeScript SDK (native napi addon):
+
+```bash
+cd sdk/typescript
+npm install
+npm run build          # napi build --platform --release
+npm test               # node --test
+```
+
+Build the Python SDK (PyO3 via maturin) into the active virtualenv:
+
+```bash
+cd sdk/python
+pip install maturin
+maturin develop --release
+python -m pytest       # tests/test_validation.py
+```
+
+SDK guides: [TypeScript](docs/sdk/typescript.md) · [Python](docs/sdk/python.md).

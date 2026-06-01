@@ -72,15 +72,19 @@ class Graff:
         system_prompt: Optional[str] = None,
         custom_rules: Optional[str] = None,
         temperature: Optional[float] = None,
+        json_schema: Optional[Any] = None,
     ) -> Iterator[AgentEvent]:
         """Run a chat turn. Yields AgentEvent objects.
 
         agent: select a built-in or custom (tool-scoped) agent for this run.
         system_prompt / custom_rules / temperature: per-call overrides.
+        json_schema: a JSON Schema (dict or JSON string) for structured output —
+            the model reply is constrained to it where the provider supports it.
         """
         validate("chat", {"prompt": prompt, "conversation_id": conversation_id, "model": model})
+        _schema = json.dumps(json_schema) if isinstance(json_schema, dict) else json_schema
         handle = self._api.chat(
-            prompt, conversation_id, model, agent, system_prompt, custom_rules, temperature
+            prompt, conversation_id, model, agent, system_prompt, custom_rules, temperature, _schema
         )
         yield AgentEvent(type="ConversationStarted", data={"conversationId": handle.conversation_id})
         while True:
@@ -98,6 +102,7 @@ class Graff:
         system_prompt: Optional[str] = None,
         custom_rules: Optional[str] = None,
         temperature: Optional[float] = None,
+        json_schema: Optional[Any] = None,
     ) -> "GraffSession":
         return GraffSession(
             self,
@@ -107,6 +112,7 @@ class Graff:
             system_prompt=system_prompt,
             custom_rules=custom_rules,
             temperature=temperature,
+            json_schema=json_schema,
         )
 
     # -- Conversation management --
@@ -183,6 +189,7 @@ class GraffSession:
         system_prompt: Optional[str] = None,
         custom_rules: Optional[str] = None,
         temperature: Optional[float] = None,
+        json_schema: Optional[Any] = None,
     ):
         self._graff = graff
         self._conversation_id = conversation_id
@@ -191,6 +198,7 @@ class GraffSession:
         self._system_prompt = system_prompt
         self._custom_rules = custom_rules
         self._temperature = temperature
+        self._json_schema = json_schema
 
     @property
     def conversation_id(self) -> Optional[str]:
@@ -205,6 +213,7 @@ class GraffSession:
             system_prompt=self._system_prompt,
             custom_rules=self._custom_rules,
             temperature=self._temperature,
+            json_schema=self._json_schema,
         ):
             if event.type == "ConversationStarted" and not self._conversation_id:
                 self._conversation_id = event.data.get("conversationId")

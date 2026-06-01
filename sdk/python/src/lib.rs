@@ -7,7 +7,7 @@ use forge_config::ForgeConfig;
 use forge_domain::{
     AgentId, ApiKey, ApiKeyResponse, AuthContext, AuthContextRequest, AuthContextResponse,
     AuthMethod, ChatResponse, Conversation, ConversationId, Event, ModelId,
-    ProviderId, URLParam, URLParamValue,
+    ProviderId, ResponseFormat, URLParam, URLParamValue,
 };
 use forge_stream::MpscStream;
 use futures::StreamExt;
@@ -119,7 +119,7 @@ impl GraffApi {
         })
     }
 
-    #[pyo3(signature = (prompt, conversation_id=None, model=None, agent=None, system_prompt=None, custom_rules=None, temperature=None))]
+    #[pyo3(signature = (prompt, conversation_id=None, model=None, agent=None, system_prompt=None, custom_rules=None, temperature=None, json_schema=None))]
     fn chat(
         &self,
         py: Python<'_>,
@@ -130,6 +130,7 @@ impl GraffApi {
         system_prompt: Option<String>,
         custom_rules: Option<String>,
         temperature: Option<f64>,
+        json_schema: Option<String>,
     ) -> PyResult<ChatStreamHandle> {
         let inner = self.inner.clone();
         py.detach(|| {
@@ -167,6 +168,12 @@ impl GraffApi {
                 }
                 if let Some(temp) = temperature {
                     chat_req.temperature_override = Some(temp as f32);
+                }
+                if let Some(schema_str) = json_schema {
+                    let schema: schemars::Schema = serde_json::from_str(&schema_str)
+                        .map_err(|e| py_err(format!("invalid json_schema: {e}")))?;
+                    chat_req.response_format =
+                        Some(ResponseFormat::JsonSchema(Box::new(schema)));
                 }
 
                 let stream = inner.chat(chat_req).await.map_err(map_err)?;

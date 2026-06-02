@@ -534,6 +534,25 @@ impl Context {
 
                     message.into()
                 }
+                AttachmentContent::FileReference { mime_type } => {
+                    // Binary files (PDFs, archives, etc.) can't be inlined as
+                    // text. Surface the absolute path so the agent can open the
+                    // file with the read tool, which handles PDFs and images.
+                    let elm = Element::new("file_reference")
+                        .attr("path", attachment.path)
+                        .attr("mime_type", mime_type)
+                        .cdata(
+                            "Binary file was not inlined. Use the read tool with this path to open it.",
+                        );
+
+                    let mut message = TextMessage::new(Role::User, elm.to_string()).droppable(true);
+
+                    if let Some(model) = model_id.clone() {
+                        message = message.model(model);
+                    }
+
+                    message.into()
+                }
             })
         })
     }

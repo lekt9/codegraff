@@ -74,7 +74,7 @@ impl<I: FileInfoInfra + EnvironmentInfra<Config = ForgeConfig> + DirectoryReader
         let config = self.infra.get_config()?;
         parse_agent_iter(
             [
-                ("forge", include_str!("agents/forge.md")),
+                ("codegraff", include_str!("agents/codegraff.md")),
                 ("muse", include_str!("agents/muse.md")),
                 ("sage", include_str!("agents/sage.md")),
             ]

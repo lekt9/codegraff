@@ -44,6 +44,7 @@
     "smoke": "node examples/smoke.mjs",
     "demo": "tsx examples/agent-demo.ts",
     "test": "node --test",
+    "prepublishOnly": "node scripts/check-artifacts.cjs",
     "postinstall": "node scripts/postinstall.cjs"
   },
   "dependencies": {

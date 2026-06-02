@@ -86,25 +86,36 @@ impl<
                 AttachmentContent::Image(Image::new_bytes(self.infra.read(&path).await?, mime_type))
             }
             None => {
-                let start = tag.loc.as_ref().and_then(|loc| loc.start);
-                let end = tag.loc.as_ref().and_then(|loc| loc.end);
-                let max_read_lines = self.infra.get_config()?.max_read_lines;
-                let (start_line, end_line) = resolve_range(start, end, max_read_lines);
+                // Binary files (PDFs, archives, office docs, etc.) can't be read
+                // as UTF-8 text. Rather than failing the whole message with a
+                // "Binary files are not supported" error, reflect the absolute
+                // path as a file reference so the agent can open it with the read
+                // tool (which handles PDFs and images). Images are handled above
+                // via the MIME branch and never reach here.
+                if self.infra.is_binary(&path).await? {
+                    AttachmentContent::FileReference { mime_type: mime_type_from_extension(&path) }
+                } else {
+                    let start = tag.loc.as_ref().and_then(|loc| loc.start);
+                    let end = tag.loc.as_ref().and_then(|loc| loc.end);
+                    let max_read_lines = self.infra.get_config()?.max_read_lines;
+                    let (start_line, end_line) = resolve_range(start, end, max_read_lines);
 
-                // range_read_utf8 returns the range content and FileInfo which
-                // carries a content_hash of the **full** file. Using the
-                // full-file hash ensures consistency with the external-change
-                // detector, which always hashes the entire file.
-                let (file_content, file_info) = self
-                    .infra
-                    .range_read_utf8(&path, start_line, end_line)
-                    .await?;
+                    // range_read_utf8 returns the range content and FileInfo
+                    // which carries a content_hash of the **full** file. Using
+                    // the full-file hash ensures consistency with the
+                    // external-change detector, which always hashes the entire
+                    // file.
+                    let (file_content, file_info) = self
+                        .infra
+                        .range_read_utf8(&path, start_line, end_line)
+                        .await?;
 
-                AttachmentContent::FileContent {
-                    content: file_content
-                        .to_numbered_from(file_info.start_line as usize)
-                        .to_string(),
-                    info: file_info,
+                    AttachmentContent::FileContent {
+                        content: file_content
+                            .to_numbered_from(file_info.start_line as usize)
+                            .to_string(),
+                        info: file_info,
+                    }
                 }
             }
         };
@@ -114,6 +125,33 @@ impl<
             path: path.to_string_lossy().to_string(), // Keep root path absolute
         })
     }
+}
+
+/// Best-effort MIME type for a binary attachment, derived from the file
+/// extension. Used only as a hint in the file-reference message; the read tool
+/// performs authoritative MIME detection when it actually opens the file.
+fn mime_type_from_extension(path: &std::path::Path) -> String {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("pdf") => "application/pdf",
+        Some("zip") => "application/zip",
+        Some("gz" | "tgz") => "application/gzip",
+        Some("tar") => "application/x-tar",
+        Some("doc" | "docx") => "application/msword",
+        Some("xls" | "xlsx") => "application/vnd.ms-excel",
+        Some("ppt" | "pptx") => "application/vnd.ms-powerpoint",
+        Some("gif") => "image/gif",
+        Some("bmp") => "image/bmp",
+        Some("tiff" | "tif") => "image/tiff",
+        Some("heic") => "image/heic",
+        Some("mp3") => "audio/mpeg",
+        Some("mp4") => "video/mp4",
+        _ => "application/octet-stream",
+    }
+    .to_string()
 }
 
 #[async_trait::async_trait]
@@ -192,6 +230,10 @@ pub mod tests {
             files.insert(
                 PathBuf::from("/test/image with spaces.jpg"),
                 "mock-jpeg-content".to_string(),
+            );
+            files.insert(
+                PathBuf::from("/test/document.pdf"),
+                "%PDF-1.4 mock pdf bytes".to_string(),
             );
 
             let binary_exts = [
@@ -614,6 +656,27 @@ pub mod tests {
         assert_eq!(
             attachment.content.as_image().unwrap().url().as_str(),
             format!("data:image/png;base64,{expected_base64}")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_add_url_with_pdf_reflects_absolute_path_as_file_reference() {
+        // Setup
+        let infra = Arc::new(MockCompositeService::new());
+        let chat_request = ForgeChatRequest::new(infra.clone());
+
+        // A PDF (binary) attachment must NOT error with "Binary files are not
+        // supported"; instead it reflects the absolute path so the agent can
+        // open it with the read tool.
+        let url = "@[/test/document.pdf]".to_string();
+        let attachments = chat_request.attachments(&url).await.unwrap();
+
+        assert_eq!(attachments.len(), 1);
+        let attachment = attachments.first().unwrap();
+        assert_eq!(attachment.path, "/test/document.pdf");
+        assert_eq!(
+            attachment.content,
+            AttachmentContent::FileReference { mime_type: "application/pdf".to_string() }
         );
     }
 

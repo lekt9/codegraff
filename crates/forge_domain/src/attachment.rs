@@ -33,6 +33,14 @@ pub enum AttachmentContent {
         /// Entries contained in the directory.
         entries: Vec<DirectoryEntry>,
     },
+    /// A reference to a binary file (e.g. a PDF) that cannot be inlined as
+    /// text. The absolute path is held on the enclosing [`Attachment`] so the
+    /// agent can open it with the read tool (which handles PDFs and images);
+    /// `mime_type` is a best-effort hint derived from the file extension.
+    FileReference {
+        /// Best-effort MIME type derived from the file extension.
+        mime_type: String,
+    },
 }
 
 /// A single entry within a directory listing attachment.
@@ -57,6 +65,7 @@ impl AttachmentContent {
             AttachmentContent::Image(_) => false,
             AttachmentContent::FileContent { content, .. } => content.contains(text),
             AttachmentContent::DirectoryListing { .. } => false,
+            AttachmentContent::FileReference { .. } => false,
         }
     }
 

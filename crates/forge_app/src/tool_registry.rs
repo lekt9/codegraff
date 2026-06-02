@@ -176,7 +176,10 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ToolReg
                     .map(|d| {
                         serde_json::json!({
                             "name": d.name.as_str(),
-                            "description": d.description,
+                            // Brief summary only; the agent pulls the full
+                            // description + schema via `tools_info` for the tool
+                            // it actually picks. Keeps the discovery dump compact.
+                            "description": summarize_tool_description(&d.description),
                         })
                     })
                     .collect();
@@ -532,6 +535,26 @@ impl<S> ToolRegistry<S> {
     }
 }
 
+/// Condenses a full tool description to a one-line summary for `tools_list`.
+/// Discovery only needs names + a hint; the agent fetches the complete
+/// description and input schema via `tools_info` for the one tool it intends to
+/// use. Without this, `tools_list` dumps every tool's full description (incl.
+/// all MCP tools) into the conversation -- the dominant cost of a fresh turn.
+fn summarize_tool_description(description: &str) -> String {
+    const MAX_CHARS: usize = 160;
+    let first_line = description
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    if first_line.chars().count() > MAX_CHARS {
+        let truncated: String = first_line.chars().take(MAX_CHARS).collect();
+        format!("{truncated}…")
+    } else {
+        first_line.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use forge_domain::{
@@ -541,6 +564,19 @@ mod tests {
 
     use crate::error::Error;
     use crate::tool_registry::{ToolRegistry, create_test_agents};
+
+    #[test]
+    fn test_summarize_tool_description() {
+        use super::summarize_tool_description;
+        assert_eq!(
+            summarize_tool_description("Reads a file.\n\nUsage: ..."),
+            "Reads a file."
+        );
+        let summary = summarize_tool_description(&"x".repeat(300));
+        assert_eq!(summary.chars().count(), 161);
+        assert!(summary.ends_with('…'));
+        assert_eq!(summarize_tool_description("Short."), "Short.");
+    }
 
     fn agent() -> Agent {
         // only allow read and search tools for this agent

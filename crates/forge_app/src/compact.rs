@@ -1,11 +1,24 @@
+use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+
 use forge_domain::{
     Compact, CompactionStrategy, Context, ContextMessage, ContextSummary, Environment,
-    MessageEntry, Transformer,
+    MessageEntry, ToolOutput, ToolResult, ToolValue, Transformer,
 };
 use tracing::info;
 
 use crate::TemplateEngine;
 use crate::transformers::SummaryTransformer;
+
+/// Tool results whose text is at least this many bytes are offloaded to disk
+/// during compaction instead of being dropped from the summary frame. Smaller
+/// results are cheap enough to leave inline.
+const OFFLOAD_MIN_BYTES: usize = 200;
+
+/// Prefix written in place of an offloaded tool result, used both as a hint to
+/// the model and to make re-offloading idempotent.
+const OFFLOAD_MARKER: &str = "[offloaded tool result]";
 
 /// A service dedicated to handling context compaction.
 pub struct Compactor {
@@ -53,6 +66,53 @@ impl Compactor {
             Some(sequence) => self.compress_single_sequence(context, sequence),
             None => Ok(context),
         }
+    }
+
+    /// Continuous, lossless context offload (the cheap tier before
+    /// summarization). Keeps the most recent few tool results in full -- the
+    /// agent's live working set -- and rewrites older, large tool-result
+    /// payloads as a re-fetchable disk reference. Runs every turn so tool-heavy
+    /// sessions (e.g. large MCP/codedb output) stay bounded instead of climbing
+    /// toward the lossy summarization threshold. The agent recovers any
+    /// offloaded result with the read tool.
+    pub fn offload_stale_tool_results(&self, mut context: Context) -> Context {
+        /// Most recent tool results to leave untouched.
+        const KEEP_RECENT_TOOL_RESULTS: usize = 4;
+
+        let positions: Vec<usize> = context
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, msg)| msg.has_tool_result())
+            .map(|(index, _)| index)
+            .collect();
+        if positions.len() <= KEEP_RECENT_TOOL_RESULTS {
+            return context;
+        }
+
+        let dir = self.environment.base_path.join("compacted");
+        let stale = positions.len() - KEEP_RECENT_TOOL_RESULTS;
+        for &index in &positions[..stale] {
+            let ContextMessage::Tool(result) = &mut context.messages[index].message else {
+                continue;
+            };
+            let content = tool_result_text(result);
+            // Skip small results and already-offloaded ones (idempotent).
+            if content.len() < OFFLOAD_MIN_BYTES || content.starts_with(OFFLOAD_MARKER) {
+                continue;
+            }
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            content.hash(&mut hasher);
+            let path = dir.join(format!("{:016x}.txt", hasher.finish()));
+            if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&path, &content).is_ok() {
+                result.output = ToolOutput::text(format!(
+                    "{OFFLOAD_MARKER} The full {}-byte result was moved out of context to keep it lean. Use the read tool on `{}` to recover the complete output.",
+                    content.len(),
+                    path.display()
+                ));
+            }
+        }
+        context
     }
 
     /// Compress a single identified sequence of assistant messages.
@@ -105,6 +165,23 @@ impl Compactor {
             "forge-partial-summary-frame.md",
             &serde_json::json!({"messages": context_summary.messages}),
         )?;
+
+        // Manus-style context offload. The summary frame keeps tool *calls* as
+        // one-line references but drops the (often large) tool *results*. Rather
+        // than losing them, write each substantial result to disk under the
+        // sandbox base path and append a re-fetchable reference, so the agent can
+        // recover the full output with the read tool. Best-effort: any I/O
+        // failure falls back to the prior "result dropped" behavior.
+        let summary = match self.offload_tool_results(&compaction_sequence) {
+            offloaded if offloaded.is_empty() => summary,
+            offloaded => {
+                info!(
+                    count = offloaded.len(),
+                    "Offloaded full tool results to disk during compaction"
+                );
+                format!("{summary}{}", render_offload_refs(&offloaded))
+            }
+        };
 
         // Extended thinking reasoning chain preservation
         //
@@ -170,6 +247,83 @@ impl Compactor {
 
         Ok(context)
     }
+
+    /// Writes the full text of each substantial tool result in `messages` to
+    /// `<base_path>/compacted/<content-hash>.txt` and returns a re-fetchable
+    /// reference for each. Filenames are content-addressed, so identical
+    /// results collapse to one file and repeated compactions stay idempotent.
+    /// Best-effort: only successfully written results are returned, so any I/O
+    /// failure degrades gracefully to the prior "drop the result" behavior and
+    /// never fails compaction.
+    fn offload_tool_results(&self, messages: &[MessageEntry]) -> Vec<OffloadRef> {
+        let dir = self.environment.base_path.join("compacted");
+        let mut offloaded = Vec::new();
+        let mut written = HashSet::new();
+        for entry in messages {
+            let ContextMessage::Tool(result) = &**entry else {
+                continue;
+            };
+            let content = tool_result_text(result);
+            if content.len() < OFFLOAD_MIN_BYTES {
+                continue;
+            }
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            content.hash(&mut hasher);
+            let name = format!("{:016x}.txt", hasher.finish());
+            if !written.insert(name.clone()) {
+                continue;
+            }
+            let path = dir.join(&name);
+            if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&path, &content).is_ok() {
+                offloaded.push(OffloadRef {
+                    tool: result.name.as_str().to_string(),
+                    bytes: content.len(),
+                    path,
+                });
+            }
+        }
+        offloaded
+    }
+}
+
+/// A tool result whose full output was offloaded to disk during compaction.
+struct OffloadRef {
+    tool: String,
+    bytes: usize,
+    path: PathBuf,
+}
+
+/// Concatenates the text-bearing values of a tool result. Image and empty
+/// values are skipped; JSON values are rendered compactly.
+fn tool_result_text(result: &ToolResult) -> String {
+    result
+        .output
+        .values
+        .iter()
+        .filter_map(|value| match value {
+            ToolValue::Text(text) | ToolValue::AI { value: text, .. } => Some(text.clone()),
+            ToolValue::Json(json) => Some(json.to_string()),
+            ToolValue::Image(_) | ToolValue::Empty => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Renders the re-fetch hint appended to the summary frame for offloaded
+/// results.
+fn render_offload_refs(offloaded: &[OffloadRef]) -> String {
+    let mut out = String::from(
+        "\n## Offloaded tool results\n\nThe full output of the tool results below was moved out of context to save tokens. Use the read tool on the given path to recover the complete output when you need it:\n\n",
+    );
+    for entry in offloaded {
+        out.push_str(&format!(
+            "- `{}` result ({} bytes) -> `{}`\n",
+            entry.tool,
+            entry.bytes,
+            entry.path.display()
+        ));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -185,6 +339,86 @@ mod tests {
         use fake::{Fake, Faker};
         let env: Environment = Faker.fake();
         env.cwd(std::path::PathBuf::from("/test/working/dir"))
+    }
+
+    #[test]
+    fn test_offload_stale_tool_results_keeps_recent_full() {
+        use forge_domain::{ToolName, ToolResult};
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let environment = test_environment().base_path(tmp.path().to_path_buf());
+        let compactor = Compactor::new(Compact::new(), environment);
+
+        let big = |n: usize| format!("{}{n}", "X".repeat(300)); // > OFFLOAD_MIN_BYTES, distinct
+        let mut context = Context::default();
+        for i in 0..6 {
+            context = context
+                .add_message(ContextMessage::assistant(format!("call {i}"), None, None, None))
+                .add_message(ContextMessage::tool_result(
+                    ToolResult::new(ToolName::new("read")).success(big(i)),
+                ));
+        }
+
+        // 6 tool results, KEEP_RECENT_TOOL_RESULTS = 4 => oldest 2 offloaded.
+        let out = compactor.offload_stale_tool_results(context);
+        let results: Vec<String> = out
+            .messages
+            .iter()
+            .filter_map(|m| match &m.message {
+                ContextMessage::Tool(r) => Some(tool_result_text(r)),
+                _ => None,
+            })
+            .collect();
+
+        assert!(results[0].contains("offloaded"), "oldest result should be a reference");
+        assert!(results[1].contains("offloaded"));
+        assert!(results[2].contains("XXX"), "recent results stay full");
+        assert!(results[5].contains("XXX"));
+
+        let files = std::fs::read_dir(tmp.path().join("compacted")).unwrap().count();
+        assert_eq!(files, 2, "two stale results offloaded to disk");
+    }
+
+    #[test]
+    fn test_offload_writes_large_tool_results_and_references_them() {
+        use forge_domain::{ToolCallId, ToolName, ToolResult};
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let environment = test_environment().base_path(tmp.path().to_path_buf());
+        let compactor = Compactor::new(Compact::new(), environment);
+
+        let big = "LARGE-RESULT-".repeat(40); // > OFFLOAD_MIN_BYTES
+        let context = Context::default()
+            .add_message(ContextMessage::user("original task", None))
+            .add_message(ContextMessage::assistant("calling a tool", None, None, None))
+            .add_message(ContextMessage::tool_result(
+                ToolResult::new(ToolName::new("read"))
+                    .call_id(ToolCallId::new("c1"))
+                    .success(big.clone()),
+            ))
+            .add_message(ContextMessage::user("the live question", None));
+
+        // Compact the assistant + tool-result range; the live user turn is preserved.
+        let compacted = compactor
+            .compress_single_sequence(context, (1, 2))
+            .unwrap();
+
+        // The summary references the offloaded result instead of carrying it inline.
+        let mentions_offload = compacted.messages.iter().any(|m| match &**m {
+            ContextMessage::Text(text) => text.content.contains("## Offloaded tool results"),
+            _ => false,
+        });
+        assert!(mentions_offload, "summary should reference offloaded results");
+
+        // Exactly one file was written under <base_path>/compacted/ with the full output.
+        let dir = tmp.path().join("compacted");
+        let files: Vec<_> = std::fs::read_dir(&dir)
+            .expect("compacted dir exists")
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(files.len(), 1, "one offloaded file expected");
+        let body = std::fs::read_to_string(files[0].path()).unwrap();
+        assert!(body.contains(&big), "offloaded file should hold the full result");
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use forge_domain::{Agent, Conversation, ToolCatalog, ToolDefinition};
+use glob::Pattern;
 
 /// Applies tunable parameters from agent to conversation context
 ///
@@ -10,11 +11,12 @@ use forge_domain::{Agent, Conversation, ToolCatalog, ToolDefinition};
 #[derive(Debug, Clone)]
 pub struct ApplyTunableParameters {
     agent: Agent,
+    tool_definitions: Vec<ToolDefinition>,
 }
 
 impl ApplyTunableParameters {
-    pub fn new(agent: Agent, _tool_definitions: Vec<ToolDefinition>) -> Self {
-        Self { agent }
+    pub fn new(agent: Agent, tool_definitions: Vec<ToolDefinition>) -> Self {
+        Self { agent, tool_definitions }
     }
 
     pub fn apply(self, mut conversation: Conversation) -> Conversation {
@@ -45,11 +47,30 @@ impl ApplyTunableParameters {
             ctx = ctx.response_format(response_format.clone());
         }
 
-        // Send only meta-tool definitions to the provider instead of all tool definitions.
-        // Meta-tools (tools_list, tools_info, call_tool) allow the LLM to dynamically
-        // discover, inspect, and invoke the actual tools, saving significant tokens
-        // that would otherwise be spent on full tool JSON schemas.
-        conversation.context(ctx.tools(ToolCatalog::meta_tool_definitions()))
+        // Advertise the 3 meta-tools (tools_list, tools_info, call_tool) so the
+        // model can discover and invoke the full toolset on demand -- this is
+        // what keeps requests lean. In addition, surface the tools of any
+        // *specific* MCP server the agent globs (e.g. `mcp_codedb_*`) as
+        // first-class tools, so a frequently-used server doesn't require the
+        // discover->call_tool dance every time. The broad `mcp_*` catch-all and
+        // the static tools stay behind discovery so the full surface (incl.
+        // verbose tools like todo_write) doesn't bloat every request.
+        let surface: Vec<Pattern> = self
+            .agent
+            .tools
+            .iter()
+            .flatten()
+            .map(|name| name.as_str())
+            .filter(|name| name.starts_with("mcp_") && *name != "mcp_*")
+            .filter_map(|name| Pattern::new(name).ok())
+            .collect();
+        let mut tools: Vec<ToolDefinition> = self
+            .tool_definitions
+            .into_iter()
+            .filter(|def| surface.iter().any(|pattern| pattern.matches(def.name.as_str())))
+            .collect();
+        tools.extend(ToolCatalog::meta_tool_definitions());
+        conversation.context(ctx.tools(tools))
     }
 }
 
@@ -123,5 +144,37 @@ mod tests {
 
         let ctx = actual.context.unwrap();
         assert_eq!(ctx.verbosity, None);
+    }
+
+    #[test]
+    fn test_apply_surfaces_specific_mcp_glob_only() {
+        let agent = Agent::new(
+            AgentId::new("t"),
+            ProviderId::ANTHROPIC,
+            ModelId::new("m"),
+        )
+        .tools(vec![
+            ToolName::new("read"),         // static -> stays behind meta
+            ToolName::new("mcp_codedb_*"), // specific MCP glob -> surfaced
+            ToolName::new("mcp_*"),        // catch-all -> stays behind meta
+        ]);
+        let tool_defs = vec![
+            ToolDefinition::new("read").description("Read"),
+            ToolDefinition::new("mcp_codedb_tool_codedb_find").description("Find"),
+            ToolDefinition::new("mcp_muonry_tool_search").description("Other MCP"),
+        ];
+        let conversation =
+            Conversation::new(ConversationId::generate()).context(Context::default());
+
+        let ctx = ApplyTunableParameters::new(agent, tool_defs)
+            .apply(conversation)
+            .context
+            .unwrap();
+        let names: Vec<&str> = ctx.tools.iter().map(|t| t.name.as_str()).collect();
+
+        assert!(names.contains(&"mcp_codedb_tool_codedb_find"), "codedb surfaced");
+        assert!(!names.contains(&"read"), "static tools stay behind meta");
+        assert!(!names.contains(&"mcp_muonry_tool_search"), "catch-all MCP stays behind meta");
+        assert!(names.contains(&"call_tool") && names.contains(&"tools_list"), "meta-tools present");
     }
 }

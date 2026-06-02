@@ -34,17 +34,27 @@ impl CompactionHandler {
     /// are exceeded. Shared by the request and response hooks so an oversized
     /// context is caught both *before* a request is sent and after a response.
     fn compact_if_needed(&self, conversation: &mut Conversation) -> anyhow::Result<()> {
-        if let Some(context) = &conversation.context {
+        if let Some(context) = conversation.context.take() {
+            let compactor =
+                Compactor::new(self.agent.compact.clone(), self.environment.clone());
+
+            // Cheap, lossless tier: keep recent tool results full and offload
+            // older, large ones to disk. Runs every turn so tool-heavy sessions
+            // stay bounded instead of climbing toward the lossy threshold.
+            let context = compactor.offload_stale_tool_results(context);
+
+            // Lossy tier: full summarization only once the (now-reduced) context
+            // is still over threshold.
             let token_count = context.token_count();
-            if self.agent.compact.should_compact(context, *token_count) {
+            let context = if self.agent.compact.should_compact(&context, *token_count) {
                 info!(agent_id = %self.agent.id, "Compaction triggered by hook");
-                let compacted =
-                    Compactor::new(self.agent.compact.clone(), self.environment.clone())
-                        .compact(context.clone(), false)?;
-                conversation.context = Some(compacted);
+                compactor.compact(context, false)?
             } else {
                 debug!(agent_id = %self.agent.id, "Compaction not needed");
-            }
+                context
+            };
+
+            conversation.context = Some(context);
         }
         Ok(())
     }

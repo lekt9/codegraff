@@ -75,9 +75,9 @@ impl CompactionStrategy {
     }
 }
 
-/// Finds a sequence in the context for compaction, starting from the first
-/// assistant message and including all messages up to the last possible message
-/// (respecting preservation window)
+/// Finds a sequence in the context to compact, starting from the first
+/// non-system message and extending up to the last message that may be
+/// evicted (respecting the preservation window and the live user turn).
 fn find_sequence_preserving_last_n(
     context: &Context,
     max_retention: usize,
@@ -90,14 +90,29 @@ fn find_sequence_preserving_last_n(
     // len will be always > 0
     let length = messages.len();
 
-    // Find the first assistant message index
+    // Nothing is worth summarizing until the assistant has actually responded:
+    // a context of only system/user messages has no progress to compact.
+    if !messages
+        .iter()
+        .any(|message| message.has_role(Role::Assistant))
+    {
+        return None;
+    }
+
+    // Start the eviction window at the first non-system message (rather than the
+    // first assistant). Anchoring at the first assistant left the original user
+    // prompt sitting *before* the window as a bare, answer-less turn; once the
+    // live turn was evicted (see the guard below) the model would re-answer that
+    // first prompt, e.g. re-emitting a "walk me through the repo" codebase tour
+    // after every compaction. Folding the first user message into the summary
+    // keeps the only standing question equal to the live turn.
     let start = messages
         .iter()
         .enumerate()
-        .find(|(_, message)| message.has_role(Role::Assistant))
+        .find(|(_, message)| !message.has_role(Role::System))
         .map(|(index, _)| index)?;
 
-    // Don't compact if there's no assistant message
+    // Don't compact if there's nothing before the preservation window
     if start >= length {
         return None;
     }
@@ -115,6 +130,19 @@ fn find_sequence_preserving_last_n(
     // If start > end or end is invalid, don't compact
     if start > end || end >= length {
         return None;
+    }
+
+    // Never evict the final user message: it is the live turn the model is about
+    // to answer. The request hook always runs with the user's pending message
+    // last, and `on_turn_end` triggers in that same state. With the default
+    // `retention_window` of 0, `end` lands exactly on this message, so the
+    // summary frame would otherwise swallow the user's actual question. `start`
+    // is the first non-system message, so `start <= end` still holds after
+    // stepping `end` back by one.
+    if end == length.saturating_sub(1)
+        && messages.get(end).is_some_and(|msg| msg.has_role(Role::User))
+    {
+        end = end.saturating_sub(1);
     }
 
     // Don't break between a tool call and its result
@@ -180,160 +208,69 @@ mod tests {
     #[test]
     fn test_sequence_finding() {
         // Basic compaction scenarios
-        let actual = seq("suaaau", 0);
-        let expected = "su[aaau]";
-        assert_eq!(actual, expected);
-
-        let actual = seq("sua", 0);
-        let expected = "su[a]";
-        assert_eq!(actual, expected);
-
-        let actual = seq("suauaa", 0);
-        let expected = "su[auaa]";
-        assert_eq!(actual, expected);
-
+        assert_eq!(seq("suaaau", 0), "s[uaaa]u");
+        assert_eq!(seq("sua", 0), "s[ua]");
+        assert_eq!(seq("suauaa", 0), "s[uauaa]");
         // Tool call scenarios
-        let actual = seq("suttu", 0);
-        let expected = "su[ttu]";
-        assert_eq!(actual, expected);
-
-        let actual = seq("sutraau", 0);
-        let expected = "su[traau]";
-        assert_eq!(actual, expected);
-
-        let actual = seq("utrutru", 0);
-        let expected = "u[trutru]";
-        assert_eq!(actual, expected);
-
-        let actual = seq("uttarru", 0);
-        let expected = "u[ttarru]";
-        assert_eq!(actual, expected);
-
-        let actual = seq("urru", 0);
-        let expected = "urru";
-        assert_eq!(actual, expected);
-
-        let actual = seq("uturu", 0);
-        let expected = "u[turu]";
-        assert_eq!(actual, expected);
-
+        assert_eq!(seq("suttu", 0), "s[ut]tu");
+        assert_eq!(seq("sutraau", 0), "s[utraa]u");
+        assert_eq!(seq("utrutru", 0), "[utrutr]u");
+        assert_eq!(seq("uttarru", 0), "[uttarr]u");
+        assert_eq!(seq("urru", 0), "urru");
+        assert_eq!(seq("uturu", 0), "[utur]u");
         // Preservation window scenarios
-        let actual = seq("suaaaauaa", 0);
-        let expected = "su[aaaauaa]";
-        assert_eq!(actual, expected);
-
-        let actual = seq("suaaaauaa", 3);
-        let expected = "su[aaaa]uaa";
-        assert_eq!(actual, expected);
-
-        let actual = seq("suaaaauaa", 5);
-        let expected = "su[aa]aauaa";
-        assert_eq!(actual, expected);
-
-        let actual = seq("suaaaauaa", 8);
-        let expected = "suaaaauaa";
-        assert_eq!(actual, expected);
-
-        let actual = seq("suauaaa", 0);
-        let expected = "su[auaaa]";
-        assert_eq!(actual, expected);
-
-        let actual = seq("suauaaa", 2);
-        let expected = "su[aua]aa";
-        assert_eq!(actual, expected);
-
-        let actual = seq("suauaaa", 1);
-        let expected = "su[auaa]a";
-        assert_eq!(actual, expected);
-
+        assert_eq!(seq("suaaaauaa", 0), "s[uaaaauaa]");
+        assert_eq!(seq("suaaaauaa", 3), "s[uaaaa]uaa");
+        assert_eq!(seq("suaaaauaa", 5), "s[uaa]aauaa");
+        assert_eq!(seq("suaaaauaa", 8), "suaaaauaa");
+        assert_eq!(seq("suauaaa", 0), "s[uauaaa]");
+        assert_eq!(seq("suauaaa", 2), "s[uaua]aa");
+        assert_eq!(seq("suauaaa", 1), "s[uauaa]a");
         // Tool call atomicity preservation
-        let actual = seq("sutrtrtra", 0);
-        let expected = "su[trtrtra]";
-        assert_eq!(actual, expected);
-
-        let actual = seq("sutrtrtra", 1);
-        let expected = "su[trtrtr]a";
-        assert_eq!(actual, expected);
-
-        let actual = seq("sutrtrtra", 2);
-        let expected = "su[trtr]tra";
-        assert_eq!(actual, expected);
-
+        assert_eq!(seq("sutrtrtra", 0), "s[utrtrtra]");
+        assert_eq!(seq("sutrtrtra", 1), "s[utrtrtr]a");
+        assert_eq!(seq("sutrtrtra", 2), "s[utrtr]tra");
         // Parallel tool calls
-        let actual = seq("sutrtrtrra", 2);
-        let expected = "su[trtr]trra";
-        assert_eq!(actual, expected);
-
-        let actual = seq("sutrtrtrra", 3);
-        let expected = "su[trtr]trra";
-        assert_eq!(actual, expected);
-
-        let actual = seq("sutrrtrrtrra", 5);
-        let expected = "su[trr]trrtrra";
-        assert_eq!(actual, expected);
-
-        let actual = seq("sutrrrrrra", 2);
-        let expected = "sutrrrrrra"; // No compaction due to tool preservation logic
-        assert_eq!(actual, expected);
-
+        assert_eq!(seq("sutrtrtrra", 2), "s[utrtr]trra");
+        assert_eq!(seq("sutrtrtrra", 3), "s[utrtr]trra");
+        assert_eq!(seq("sutrrtrrtrra", 5), "s[utrr]trrtrra");
+        assert_eq!(seq("sutrrrrrra", 2), "s[u]trrrrrra");
         // Conversation patterns
-        let actual = seq("suauauaua", 0);
-        let expected = "su[auauaua]";
-        assert_eq!(actual, expected);
-
-        let actual = seq("suauauaua", 2);
-        let expected = "su[auaua]ua";
-        assert_eq!(actual, expected);
-
-        let actual = seq("suauauaua", 6);
-        let expected = "su[a]uauaua";
-        assert_eq!(actual, expected);
-
-        let actual = seq("sutruaua", 0);
-        let expected = "su[truaua]";
-        assert_eq!(actual, expected);
-
-        let actual = seq("sutruaua", 3);
-        let expected = "su[tru]aua";
-        assert_eq!(actual, expected);
-
+        assert_eq!(seq("suauauaua", 0), "s[uauauaua]");
+        assert_eq!(seq("suauauaua", 2), "s[uauaua]ua");
+        assert_eq!(seq("suauauaua", 6), "s[ua]uauaua");
+        assert_eq!(seq("sutruaua", 0), "s[utruaua]");
+        assert_eq!(seq("sutruaua", 3), "s[utru]aua");
         // Special cases
-        let actual = seq("saua", 0);
-        let expected = "s[aua]";
-        assert_eq!(actual, expected);
-
-        let actual = seq("suaut", 0);
-        let expected = "su[au]t";
-        assert_eq!(actual, expected);
-
+        assert_eq!(seq("saua", 0), "s[aua]");
+        assert_eq!(seq("suaut", 0), "s[uau]t");
         // Edge cases
-        let actual = seq("", 0);
-        let expected = "";
-        assert_eq!(actual, expected);
+        assert_eq!(seq("", 0), "");
+        assert_eq!(seq("s", 0), "s");
+        assert_eq!(seq("sua", 3), "sua");
+        assert_eq!(seq("ut", 0), "[u]t");
+        assert_eq!(seq("suuu", 0), "suuu");
+        assert_eq!(seq("ut", 1), "[u]t");
+        assert_eq!(seq("ua", 0), "[ua]");
+    }
 
-        let actual = seq("s", 0);
-        let expected = "s";
-        assert_eq!(actual, expected);
-
-        let actual = seq("sua", 3);
-        let expected = "sua";
-        assert_eq!(actual, expected);
-
-        let actual = seq("ut", 0);
-        let expected = "ut"; // No compaction due to tool preservation
-        assert_eq!(actual, expected);
-
-        let actual = seq("suuu", 0);
-        let expected = "suuu"; // No assistant messages, so no compaction
-        assert_eq!(actual, expected);
-
-        let actual = seq("ut", 1);
-        let expected = "ut";
-        assert_eq!(actual, expected);
-
-        let actual = seq("ua", 0);
-        let expected = "u[a]";
-        assert_eq!(actual, expected);
+    /// Regression for the post-compaction "re-answers the first prompt" bug.
+    /// The original user prompt must be folded INTO the summary (start the
+    /// eviction at the first non-system message), and the live trailing user
+    /// turn must be preserved. Net structure: [system, SUMMARY, live_turn], so
+    /// the only standing question is ever the live turn -- never the first one.
+    #[test]
+    fn test_first_prompt_folded_and_live_turn_preserved() {
+        // First user prompt is INSIDE the compacted range; live turn is OUTSIDE.
+        assert_eq!(seq("suauau", 0), "s[uaua]u");
+        assert_eq!(seq("suaaau", 0), "s[uaaa]u");
+        assert_eq!(seq("sutruaua", 0), "s[utruaua]");
+        // Even with no leading system message the first user turn is folded in.
+        assert_eq!(seq("uau", 0), "[ua]u");
+        assert_eq!(seq("ua", 0), "[ua]");
+        assert_eq!(seq("utrutru", 0), "[utrutr]u");
+        // No assistant yet => nothing worth summarizing.
+        assert_eq!(seq("suuu", 0), "suuu");
     }
 
     #[test]
@@ -398,7 +335,7 @@ mod tests {
         // assistant
         let preserve_strategy = CompactionStrategy::retain(1);
         let actual_sequence = preserve_strategy.eviction_range(&fixture);
-        let expected = Some((1, 2)); // Start from first assistant at index 1
+        let expected = Some((0, 2)); // Start from first non-system message (user) at index 0
         assert_eq!(actual_sequence, expected);
     }
 

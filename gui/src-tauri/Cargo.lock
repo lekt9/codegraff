@@ -1234,7 +1234,7 @@ checksum = "3f88a43d011fc4a6876cb7344703e297c71dda42494fee094d5f7c76bf13f746"
 
 [[package]]
 name = "codegraff-gui"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2642,7 +2642,7 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "forge_api"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2662,7 +2662,7 @@ dependencies = [
 
 [[package]]
 name = "forge_app"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "anyhow",
  "async-recursion",
@@ -2710,7 +2710,7 @@ dependencies = [
 
 [[package]]
 name = "forge_config"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "config",
  "derive_setters",
@@ -2729,7 +2729,7 @@ dependencies = [
 
 [[package]]
 name = "forge_display"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "console",
  "derive_setters",
@@ -2743,7 +2743,7 @@ dependencies = [
 
 [[package]]
 name = "forge_domain"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2781,7 +2781,7 @@ dependencies = [
 
 [[package]]
 name = "forge_embed"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "anyhow",
  "handlebars",
@@ -2790,7 +2790,7 @@ dependencies = [
 
 [[package]]
 name = "forge_eventsource"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "forge_eventsource_stream",
  "futures-core",
@@ -2804,7 +2804,7 @@ dependencies = [
 
 [[package]]
 name = "forge_eventsource_stream"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "futures-core",
  "nom",
@@ -2813,7 +2813,7 @@ dependencies = [
 
 [[package]]
 name = "forge_fs"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "anyhow",
  "bstr",
@@ -2827,7 +2827,7 @@ dependencies = [
 
 [[package]]
 name = "forge_infra"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2876,7 +2876,7 @@ dependencies = [
 
 [[package]]
 name = "forge_json_repair"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "regex",
  "schemars 1.2.1",
@@ -2888,7 +2888,7 @@ dependencies = [
 
 [[package]]
 name = "forge_main"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2951,7 +2951,7 @@ dependencies = [
 
 [[package]]
 name = "forge_markdown_stream"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "colored",
  "streamdown-ansi",
@@ -2966,7 +2966,7 @@ dependencies = [
 
 [[package]]
 name = "forge_repo"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "anyhow",
  "async-openai",
@@ -3027,7 +3027,7 @@ dependencies = [
 
 [[package]]
 name = "forge_select"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "anyhow",
  "colored",
@@ -3039,7 +3039,7 @@ dependencies = [
 
 [[package]]
 name = "forge_services"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "anyhow",
  "async-recursion",
@@ -3094,7 +3094,7 @@ dependencies = [
 
 [[package]]
 name = "forge_snaps"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3108,7 +3108,7 @@ dependencies = [
 
 [[package]]
 name = "forge_spinner"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "anyhow",
  "colored",
@@ -3123,7 +3123,7 @@ dependencies = [
 
 [[package]]
 name = "forge_stream"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "futures",
  "tokio",
@@ -3131,14 +3131,14 @@ dependencies = [
 
 [[package]]
 name = "forge_template"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "html-escape",
 ]
 
 [[package]]
 name = "forge_tool_macros"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3147,7 +3147,7 @@ dependencies = [
 
 [[package]]
 name = "forge_tracker"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3181,7 +3181,7 @@ dependencies = [
 
 [[package]]
 name = "forge_walker"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "anyhow",
  "derive_setters",

@@ -39,9 +39,16 @@ impl CompactionHandler {
                 Compactor::new(self.agent.compact.clone(), self.environment.clone());
 
             // Cheap, lossless tier: keep recent tool results full and offload
-            // older, large ones to disk. Runs every turn so tool-heavy sessions
-            // stay bounded instead of climbing toward the lossy threshold.
-            let context = compactor.offload_stale_tool_results(context);
+            // older, large ones to disk. Gated on real context pressure -- the
+            // offload rewrites older tool-result messages in place, which breaks
+            // the prefix prompt cache, so below the threshold the warm cache is
+            // worth far more than the few KB offloading would reclaim.
+            let token_count = context.token_count();
+            let context = if self.agent.compact.should_offload(*token_count) {
+                compactor.offload_stale_tool_results(context)
+            } else {
+                context
+            };
 
             // Lossy tier: full summarization only once the (now-reduced) context
             // is still over threshold.

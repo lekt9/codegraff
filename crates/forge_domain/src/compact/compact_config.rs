@@ -135,6 +135,22 @@ impl Compact {
             || self.should_compact_on_turn_end(context)
     }
 
+    /// Whether the cheap, lossless offload tier should run this turn. Gated
+    /// on real context pressure: the offload rewrites older tool-result
+    /// messages in place, which breaks the prefix prompt cache, so it is only
+    /// worth doing as we approach the lossy `token_threshold`. Below that the
+    /// cache is far more valuable than the few KB offloading would reclaim.
+    pub fn should_offload(&self, token_count: usize) -> bool {
+        /// Fraction of the lossy `token_threshold` at which offloading starts.
+        const OFFLOAD_PRESSURE_RATIO: f64 = 0.8;
+        match self.token_threshold {
+            Some(threshold) => {
+                token_count as f64 >= threshold as f64 * OFFLOAD_PRESSURE_RATIO
+            }
+            None => false,
+        }
+    }
+
     /// Checks if compaction should be triggered due to token count exceeding
     /// threshold
     fn should_compact_due_to_tokens(&self, token_count: usize) -> bool {
@@ -241,6 +257,24 @@ mod tests {
         let actual = fixture.should_compact_due_to_tokens(1000);
         let expected = false;
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_should_offload_gated_on_pressure() {
+        // The cheap offload tier only runs at >= 80% of the lossy
+        // token_threshold, so the prefix prompt cache stays intact while there
+        // is real headroom (offloading rewrites prefix messages and breaks it).
+        let fixture = Compact::new()
+            .model(ModelId::new("test-model"))
+            .token_threshold(100_usize);
+        assert!(!fixture.should_offload(50)); // 50% -> leave the cache alone
+        assert!(!fixture.should_offload(79)); // just under the gate
+        assert!(fixture.should_offload(80)); // at 80%
+        assert!(fixture.should_offload(150)); // over
+
+        // No threshold configured -> never offload.
+        let no_threshold = Compact::new().model(ModelId::new("test-model"));
+        assert!(!no_threshold.should_offload(1_000_000));
     }
 
     #[test]

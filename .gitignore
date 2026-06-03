@@ -62,3 +62,7 @@ bench/__pycache__
 slides/
 .codex/
 sdk/typescript/bin/
+
+# Local build / notarization artifacts (not committed)
+/dist/
+/notarize/

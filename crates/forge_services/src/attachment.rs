@@ -105,16 +105,22 @@ impl<
                     // the full-file hash ensures consistency with the
                     // external-change detector, which always hashes the entire
                     // file.
-                    let (file_content, file_info) = self
-                        .infra
-                        .range_read_utf8(&path, start_line, end_line)
-                        .await?;
-
-                    AttachmentContent::FileContent {
-                        content: file_content
-                            .to_numbered_from(file_info.start_line as usize)
-                            .to_string(),
-                        info: file_info,
+                    match self.infra.range_read_utf8(&path, start_line, end_line).await {
+                        Ok((file_content, file_info)) => AttachmentContent::FileContent {
+                            content: file_content
+                                .to_numbered_from(file_info.start_line as usize)
+                                .to_string(),
+                            info: file_info,
+                        },
+                        // The null-byte heuristic above (infra.is_binary) and
+                        // range_read_utf8's own infer/magic-number check can disagree: an
+                        // ASCII-header PDF reads as "text" above yet is rejected as binary
+                        // here. Treat that rejection like a detected binary -- reflect the
+                        // path so the agent opens it with the read tool.
+                        Err(err) if is_binary_not_supported(&err) => AttachmentContent::FileReference {
+                            mime_type: mime_type_from_extension(&path),
+                        },
+                        Err(err) => return Err(err),
                     }
                 }
             }
@@ -152,6 +158,19 @@ fn mime_type_from_extension(path: &std::path::Path) -> String {
         _ => "application/octet-stream",
     }
     .to_string()
+}
+
+/// True when `err` is forge_fs's "binary file not supported" rejection,
+/// surfaced by the UTF-8 range reader for a file whose magic bytes classify
+/// it as binary even when the null-byte heuristic did not. Walks the whole
+/// error chain so it still matches if a layer added context.
+fn is_binary_not_supported(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<forge_fs::Error>(),
+            Some(forge_fs::Error::BinaryFileNotSupported(_))
+        )
+    })
 }
 
 #[async_trait::async_trait]
@@ -304,6 +323,17 @@ pub mod tests {
         ) -> anyhow::Result<(String, FileInfo)> {
             // Read the full content first
             let full_content = self.read_utf8(path).await?;
+
+            // Test hook: simulate the production reader's own (infer/magic-number)
+            // binary check rejecting a file the extension-based is_binary did not
+            // flag -- the ASCII-header-PDF disagreement the attachment path must
+            // tolerate without erroring the whole message.
+            if full_content.starts_with("%%REJECT-AS-BINARY") {
+                return Err(forge_fs::Error::BinaryFileNotSupported(
+                    "application/octet-stream".into(),
+                )
+                .into());
+            }
             let all_lines: Vec<&str> = full_content.lines().collect();
 
             // Apply range filtering based on parameters
@@ -677,6 +707,33 @@ pub mod tests {
         assert_eq!(
             attachment.content,
             AttachmentContent::FileReference { mime_type: "application/pdf".to_string() }
+        );
+    }
+
+    #[tokio::test]
+    async fn test_add_url_binary_rejected_by_reader_reflects_path() {
+        // Regression: the extension-based is_binary and the reader's own
+        // magic-number check can disagree (e.g. an ASCII-header PDF). When the
+        // reader rejects a file as binary, the @-mention must still reflect the
+        // path as a FileReference rather than failing the whole message with
+        // "Binary files are not supported".
+        let infra = Arc::new(MockCompositeService::new());
+        infra.add_file(
+            PathBuf::from("/test/disagreement.report"),
+            "%%REJECT-AS-BINARY scanned report bytes".to_string(),
+        );
+        let chat_request = ForgeChatRequest::new(infra.clone());
+
+        let url = "@[/test/disagreement.report]".to_string();
+        let attachments = chat_request.attachments(&url).await.unwrap();
+
+        assert_eq!(attachments.len(), 1);
+        let attachment = attachments.first().unwrap();
+        assert_eq!(attachment.path, "/test/disagreement.report");
+        assert!(
+            matches!(attachment.content, AttachmentContent::FileReference { .. }),
+            "binary-rejected file must reflect path as FileReference, got {:?}",
+            attachment.content
         );
     }
 

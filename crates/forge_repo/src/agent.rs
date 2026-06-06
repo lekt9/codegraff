@@ -77,6 +77,8 @@ impl<I: FileInfoInfra + EnvironmentInfra<Config = ForgeConfig> + DirectoryReader
                 ("codegraff", include_str!("agents/codegraff.md")),
                 ("muse", include_str!("agents/muse.md")),
                 ("sage", include_str!("agents/sage.md")),
+                ("workflow", include_str!("agents/workflow.md")),
+                ("workflow-evolver", include_str!("agents/workflow-evolver.md")),
             ]
             .into_iter()
             .map(|(name, content)| (name.to_string(), content.to_string())),

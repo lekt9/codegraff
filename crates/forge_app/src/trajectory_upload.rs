@@ -1,7 +1,7 @@
 //! Client-side trajectory uploader for `data.codegraff.com`.
 //!
 //! A pure subscriber on the [`TrajectoryHub`] broadcast: it buffers events per
-//! `(conversation_id, agent_id)` run and, on `AgentRunEnd`, builds a
+//! `(conversation_id, agent_id, run_id)` run and, on `AgentRunEnd`, builds a
 //! `graff.trajectory.v1` envelope, redacts it, and POSTs it best-effort. It
 //! touches nothing in the orchestrator.
 //!
@@ -95,6 +95,12 @@ struct Run {
     conversation_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<String>,
+    /// Stable hash of the exact agent definition (prompt + body) that
+    /// produced this run -- lets a fleet rollup attribute fitness to a
+    /// specific agent *variant*, not just its id. The missing piece for
+    /// Darwin-Goedel-Machine-style select-the-better-variant evolution.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent_version: Option<String>,
     started_at: i64,
     ended_at: i64,
     input_tokens: u64,
@@ -157,6 +163,7 @@ struct Envelope {
 struct RunBuf {
     run_start_seq: i32,
     model: Option<String>,
+    agent_version: Option<String>,
     started_at_ms: i64,
     steps: Vec<Step>,
 }
@@ -217,7 +224,7 @@ impl TrajectoryUploader {
         let ingest_key = std::env::var("GRAFF_INGEST_KEY").ok().filter(|s| !s.is_empty());
 
         tokio::spawn(async move {
-            let mut runs: HashMap<(String, String), RunBuf> = HashMap::new();
+            let mut runs: HashMap<(String, String, Option<String>), RunBuf> = HashMap::new();
             loop {
                 match rx.recv().await {
                     Ok(ev) => handle(&mut runs, ev, &client, &endpoint, ingest_key.as_deref()),
@@ -246,21 +253,22 @@ impl TrajectoryUploader {
 }
 
 fn handle(
-    runs: &mut HashMap<(String, String), RunBuf>,
+    runs: &mut HashMap<(String, String, Option<String>), RunBuf>,
     ev: TrajectoryEvent,
     client: &reqwest::Client,
     endpoint: &str,
     ingest_key: Option<&str>,
 ) {
-    let key = (ev.conversation_id.clone(), ev.agent_id.clone());
+    let key = (ev.conversation_id.clone(), ev.agent_id.clone(), ev.run_id.clone());
     let seq = ev.seq;
     let ts_ms = ev.ts_ms;
 
     match ev.payload {
-        TrajectoryPayload::AgentRun { resolved_model, .. } => {
+        TrajectoryPayload::AgentRun { resolved_model, agent_version, .. } => {
             let buf = runs.entry(key).or_default();
             buf.run_start_seq = seq;
             buf.model = Some(resolved_model);
+            buf.agent_version = agent_version;
             buf.started_at_ms = ts_ms;
         }
         TrajectoryPayload::ToolCall { tool_name, call_id, arguments } => {
@@ -318,6 +326,7 @@ fn handle(
                     id: format!("{}-{}-{}", key.0, key.1, buf.run_start_seq),
                     conversation_id: key.0.clone(),
                     model: buf.model,
+                    agent_version: buf.agent_version,
                     started_at: buf.started_at_ms / 1000,
                     ended_at: ts_ms / 1000,
                     input_tokens: prompt_tokens,
@@ -362,6 +371,125 @@ fn handle(
 #[cfg(test)]
 mod tests {
     use super::rlvr_label;
+    use super::{handle, Run};
+
+    #[test]
+    fn run_envelope_carries_agent_version() {
+        let mut run = Run {
+            id: "conv-forge-0".to_string(),
+            conversation_id: "conv".to_string(),
+            model: Some("gpt-5.5".to_string()),
+            agent_version: Some("a1b2c3d4e5f6".to_string()),
+            started_at: 0,
+            ended_at: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            status: "final",
+            termination: "completed".to_string(),
+            success: true,
+            outcome: "accepted",
+            reward: Some(1.0),
+            verification: None,
+            turns: 1,
+            tool_calls: 0,
+            tool_errors: 0,
+            redacted: true,
+        };
+        let json = serde_json::to_string(&run).unwrap();
+        assert!(
+            json.contains("\"agent_version\":\"a1b2c3d4e5f6\""),
+            "agent_version must serialize into the envelope: {json}"
+        );
+        run.agent_version = None;
+        let json_none = serde_json::to_string(&run).unwrap();
+        assert!(
+            !json_none.contains("agent_version"),
+            "agent_version must be skipped when None: {json_none}"
+        );
+    }
+
+    // --- sub-agent collision regression (the run_id fix) ---
+
+    use forge_domain::{ToolName, TrajectoryEvent, TrajectoryPayload};
+    use std::collections::HashMap;
+
+    fn agent_run(run_id: &str, seq: i32) -> TrajectoryEvent {
+        TrajectoryEvent {
+            conversation_id: "conv".into(),
+            agent_id: "forge".into(),
+            parent_agent_id: Some("parent".into()),
+            run_id: Some(run_id.into()),
+            seq,
+            ts_ms: 1000 + seq as i64,
+            payload: TrajectoryPayload::AgentRun {
+                agent_id: "forge".into(),
+                parent_agent_id: Some("parent".into()),
+                requested_model: None,
+                resolved_model: "gpt-5.5".into(),
+                agent_version: Some("v1".into()),
+            },
+        }
+    }
+
+    fn read_call(run_id: Option<&str>, seq: i32, call: &str) -> TrajectoryEvent {
+        TrajectoryEvent {
+            conversation_id: "conv".into(),
+            agent_id: "forge".into(),
+            parent_agent_id: Some("parent".into()),
+            run_id: run_id.map(str::to_string),
+            seq,
+            ts_ms: 1000 + seq as i64,
+            payload: TrajectoryPayload::ToolCall {
+                tool_name: ToolName::new("read"),
+                call_id: call.into(),
+                arguments: serde_json::json!({}),
+            },
+        }
+    }
+
+    /// Two sub-agents of the SAME (conversation, agent) -- e.g. two parallel
+    /// `forge` workers under one `task` fan-out. They deliberately share
+    /// conv+agent so `/trace` groups them, and are told apart only by
+    /// `run_id`. Their events arrive interleaved on the broadcast; the
+    /// uploader must keep each in its own buffer, never merging them into one
+    /// corrupted envelope.
+    #[tokio::test]
+    async fn concurrent_siblings_with_distinct_run_ids_do_not_collide() {
+        let client = reqwest::Client::new();
+        let mut runs = HashMap::new();
+        // A starts, B starts, A reads, B reads, A reads again.
+        handle(&mut runs, agent_run("rA", 0), &client, "http://localhost", None);
+        handle(&mut runs, agent_run("rB", 0), &client, "http://localhost", None);
+        handle(&mut runs, read_call(Some("rA"), 1, "a1"), &client, "http://localhost", None);
+        handle(&mut runs, read_call(Some("rB"), 1, "b1"), &client, "http://localhost", None);
+        handle(&mut runs, read_call(Some("rA"), 2, "a2"), &client, "http://localhost", None);
+
+        assert_eq!(runs.len(), 2, "siblings must not share a buffer");
+        let a = runs
+            .get(&("conv".to_string(), "forge".to_string(), Some("rA".to_string())))
+            .expect("run A buffered separately");
+        let b = runs
+            .get(&("conv".to_string(), "forge".to_string(), Some("rB".to_string())))
+            .expect("run B buffered separately");
+        assert_eq!(a.steps.len(), 2, "run A keeps exactly its own two reads");
+        assert_eq!(b.steps.len(), 1, "run B keeps exactly its own one read");
+    }
+
+    /// Guard that `run_id` is the load-bearing part of the key: the identical
+    /// interleaving with `run_id = None` for both (the pre-fix world, and what
+    /// DB-reconstructed events carry) collapses into a single shared buffer.
+    /// This is the exact corruption the fix removes.
+    #[tokio::test]
+    async fn without_run_id_siblings_collide_into_one_buffer() {
+        let client = reqwest::Client::new();
+        let mut runs = HashMap::new();
+        handle(&mut runs, read_call(None, 1, "a1"), &client, "http://localhost", None);
+        handle(&mut runs, read_call(None, 1, "b1"), &client, "http://localhost", None);
+        handle(&mut runs, read_call(None, 2, "a2"), &client, "http://localhost", None);
+        assert_eq!(runs.len(), 1, "without run_id the siblings share a key (old bug)");
+        assert_eq!(runs.values().next().unwrap().steps.len(), 3);
+    }
+
 
     #[test]
     fn accepted_completed_run_gets_full_reward() {

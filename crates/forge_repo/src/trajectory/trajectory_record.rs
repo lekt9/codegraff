@@ -74,6 +74,7 @@ impl TryFrom<TrajectoryEventRecord> for TrajectoryEvent {
             conversation_id: record.conversation_id,
             agent_id: record.agent_id,
             parent_agent_id: record.parent_agent_id,
+            run_id: None,
             seq: record.seq,
             ts_ms: record.ts_ms,
             payload,

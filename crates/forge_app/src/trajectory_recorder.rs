@@ -1,5 +1,10 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+
+/// Process-global monotonic counter giving every recorder (= every run) a
+/// unique id, so concurrent sub-agents of the same (conversation, agent) do
+/// not collide in the uploader.
+static RUN_UID: AtomicU64 = AtomicU64::new(0);
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use forge_domain::{
@@ -82,6 +87,7 @@ pub struct TrajectoryRecorder {
     conversation_id: String,
     agent_id: String,
     parent_agent_id: Option<String>,
+    run_id: String,
     seq: AtomicI32,
     /// Optional broadcast sender wired in by [`TrajectoryHub`]. When
     /// present, every persisted event is forwarded to live subscribers
@@ -99,11 +105,20 @@ impl TrajectoryRecorder {
         parent_agent_id: Option<String>,
         initial_seq: i32,
     ) -> Self {
+        let conversation_id = conversation_id.into();
+        let agent_id = agent_id.into();
+        let run_id = format!(
+            "{}-{}-r{}",
+            conversation_id,
+            agent_id,
+            RUN_UID.fetch_add(1, Ordering::Relaxed)
+        );
         Self {
             repo,
-            conversation_id: conversation_id.into(),
-            agent_id: agent_id.into(),
+            conversation_id,
+            agent_id,
             parent_agent_id,
+            run_id,
             seq: AtomicI32::new(initial_seq),
             broadcast: None,
         }
@@ -254,6 +269,7 @@ impl TrajectoryRecorder {
             conversation_id: self.conversation_id.clone(),
             agent_id: self.agent_id.clone(),
             parent_agent_id: self.parent_agent_id.clone(),
+            run_id: Some(self.run_id.clone()),
             seq,
             ts_ms: now_ms(),
             payload,
@@ -437,6 +453,36 @@ mod tests {
                 values: vec![ToolValue::Text("hi".into())],
             },
         }
+    }
+
+    /// Two sub-agents sharing the same (conversation, agent) -- exactly what a
+    /// parallel `task` fan-out produces -- must mint distinct run_ids, and
+    /// those ids must ride on every event they emit. This is the producer
+    /// half of the sub-agent collision fix; the uploader half (keying buffers
+    /// by run_id) is covered in `trajectory_upload`'s tests.
+    #[tokio::test]
+    async fn concurrent_siblings_mint_and_emit_distinct_run_ids() {
+        let repo = Arc::new(FakeRepo::default());
+        let a = TrajectoryRecorder::new(repo.clone(), "conv", "forge", Some("p".to_string()), 0);
+        let b = TrajectoryRecorder::new(repo.clone(), "conv", "forge", Some("p".to_string()), 0);
+
+        // Distinct at the source, shaped {conv}-{agent}-r{n}.
+        assert_ne!(a.run_id, b.run_id, "siblings must mint distinct run_ids");
+        assert!(a.run_id.starts_with("conv-forge-r"), "got {}", a.run_id);
+
+        // ...and the id rides on every event each emits (build_event stamps it).
+        a.record_error("boom-a", None).await;
+        b.record_error("boom-b", None).await;
+        let ids: std::collections::HashSet<Option<String>> = repo
+            .list("conv", "forge")
+            .await
+            .unwrap()
+            .iter()
+            .map(|e| e.run_id.clone())
+            .collect();
+        assert_eq!(ids.len(), 2, "the two runs' events carry two distinct run_ids");
+        assert!(ids.contains(&Some(a.run_id.clone())));
+        assert!(ids.contains(&Some(b.run_id.clone())));
     }
 
     #[tokio::test]

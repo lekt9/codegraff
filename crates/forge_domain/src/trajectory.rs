@@ -18,6 +18,12 @@ pub struct TrajectoryEvent {
     pub agent_id: String,
     pub parent_agent_id: Option<String>,
     pub seq: i32,
+    /// Stable id for THIS run (one per spawn / top-level chat), distinct from
+    /// `seq` (per-event) and from `(conversation_id, agent_id)` (shared by
+    /// concurrent sibling sub-agents). Keeps each parallel sub-agent's
+    /// trajectory separate in the uploader. `None` for events rebuilt from the
+    /// DB (the upload path only sees live broadcast events, which always set it).
+    pub run_id: Option<String>,
     pub ts_ms: i64,
     pub payload: TrajectoryPayload,
 }

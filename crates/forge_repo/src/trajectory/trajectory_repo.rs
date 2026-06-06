@@ -136,6 +136,7 @@ mod tests {
             conversation_id: conv_id.to_string(),
             agent_id: agent_id.to_string(),
             parent_agent_id: None,
+            run_id: None,
             seq,
             ts_ms: 1000 + seq as i64,
             payload: TrajectoryPayload::ToolCall {
@@ -151,6 +152,7 @@ mod tests {
             conversation_id: conv_id.to_string(),
             agent_id: agent_id.to_string(),
             parent_agent_id: None,
+            run_id: None,
             seq,
             ts_ms: 1000 + seq as i64,
             payload: TrajectoryPayload::ToolResult {

@@ -39,7 +39,7 @@ impl<F: forge_app::FileWriterInfra + 'static> ForgeHttpInfra<F> {
     pub fn new(config: ForgeConfig, file_writer: Arc<F>) -> Self {
         let http = config.http.unwrap_or(forge_config::HttpConfig {
             connect_timeout_secs: 30,
-            read_timeout_secs: 900,
+            read_timeout_secs: 180,
             pool_idle_timeout_secs: 90,
             pool_max_idle_per_host: 5,
             max_redirects: 10,

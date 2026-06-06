@@ -87,7 +87,6 @@ impl From<ReleaseBuilderJob> for Job {
                     .add_with(("use-cross", "${{ matrix.cross }}"))
                     .add_with(("cross-version", "0.2.5"))
                     .add_env(("RUSTFLAGS", "${{ env.RUSTFLAGS }}"))
-                    .add_env(("POSTHOG_API_SECRET", "phc_kA4Y4YGVQoQBuNPc7VspKKS2g8twHUS4ahmbad2yhRFi"))
                     .add_env(("APP_VERSION", value.version))
                     // Client trajectory upload endpoint (data.codegraff.com).
                     // Read at build time via option_env! in

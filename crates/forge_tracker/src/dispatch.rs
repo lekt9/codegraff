@@ -8,15 +8,10 @@ use tokio::sync::Mutex;
 
 use super::Result;
 use crate::can_track::can_track;
-use crate::collect::{Collect, posthog};
+use crate::collect::Collect;
 use crate::event::Identity;
 use crate::rate_limit::RateLimiter;
 use crate::{Event, EventKind, client_id};
-
-const POSTHOG_API_SECRET: &str = match option_env!("POSTHOG_API_SECRET") {
-    Some(val) => val,
-    None => "dev",
-};
 
 const VERSION: &str = match option_env!("APP_VERSION") {
     Some(val) => val,
@@ -70,11 +65,10 @@ pub struct Tracker {
 
 impl Default for Tracker {
     fn default() -> Self {
-        let posthog_tracker = Box::new(posthog::Tracker::new(POSTHOG_API_SECRET));
         let start_time = Utc::now();
         let can_track = can_track();
         Self {
-            collectors: Arc::new(vec![posthog_tracker]),
+            collectors: Arc::new(Vec::<Box<dyn Collect>>::new()),
             can_track,
             start_time,
             model: Arc::new(Mutex::new(None)),

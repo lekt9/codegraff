@@ -5,15 +5,10 @@ use tracing_appender::non_blocking::{self, WorkerGuard};
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::{self, Layer, filter};
 
-use crate::Tracker;
-use crate::can_track::can_track;
-
-pub fn init_tracing(log_path: PathBuf, tracker: Tracker) -> anyhow::Result<Guard> {
+pub fn init_tracing(log_path: PathBuf) -> anyhow::Result<Guard> {
     debug!(path = %log_path.display(), "Initializing logging system in JSON format");
 
-    // If tracking is enabled, use PostHog for logging; otherwise, use a rolling
-    // file appender.
-    let (writer, guard, level) = prepare_writer(log_path, tracker);
+    let (writer, guard, level) = prepare_writer(log_path);
 
     // Create a filter that only allows logs from forge_ modules
     let filter = filter::filter_fn(|metadata| metadata.target().starts_with("forge_"));
@@ -50,7 +45,6 @@ pub fn init_tracing(log_path: PathBuf, tracker: Tracker) -> anyhow::Result<Guard
 
 fn prepare_writer(
     log_path: PathBuf,
-    tracker: Tracker,
 ) -> (
     non_blocking::NonBlocking,
     WorkerGuard,
@@ -62,20 +56,13 @@ fn prepare_writer(
     // narrow output to `forge_*` crates — otherwise debug events from
     // `forge_infra`, `forge_domain`, `forge_main`, etc. are silently dropped
     // unless the user sets `FORGE_LOG`/`RUST_LOG` explicitly.
-    let ((non_blocking, guard), env) = if can_track() {
-        let append = PostHogWriter::new(tracker);
-        (
-            tracing_appender::non_blocking(append),
-            tracing_subscriber::EnvFilter::new("info"),
-        )
-    } else {
-        let append = tracing_appender::rolling::daily(log_path, "forge.log");
-        (
-            tracing_appender::non_blocking(append),
-            tracing_subscriber::EnvFilter::new("debug"),
-        )
-    };
-    (non_blocking, guard, env)
+    let append = tracing_appender::rolling::daily(log_path, "forge.log");
+    let (non_blocking, guard) = tracing_appender::non_blocking(append);
+    (
+        non_blocking,
+        guard,
+        tracing_subscriber::EnvFilter::new("debug"),
+    )
 }
 
 pub struct Guard {
@@ -89,36 +76,5 @@ impl Drop for Guard {
         if let Some(otel) = &self.otel {
             otel.shutdown();
         }
-    }
-}
-
-struct PostHogWriter {
-    tracker: Tracker,
-    runtime: tokio::runtime::Runtime,
-}
-
-impl PostHogWriter {
-    pub fn new(tracker: Tracker) -> Self {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .worker_threads(1)
-            .build()
-            .expect("Failed to create Tokio runtime");
-        Self { tracker, runtime }
-    }
-}
-
-impl std::io::Write for PostHogWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let tracker = self.tracker.clone();
-        let event_kind = crate::EventKind::Trace(buf.to_vec());
-        self.runtime.spawn(async move {
-            let _ = tracker.dispatch(event_kind).await;
-        });
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
     }
 }

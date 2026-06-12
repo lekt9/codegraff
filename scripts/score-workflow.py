@@ -96,6 +96,30 @@ def parse_trace(text, root_agent):
                                   "tool_errors": tool_errors, "turns": turns}
 
 
+def parse_trace_all_agents(text):
+    """Yield (agent_id, version, reward, parts) for EVERY agent run in the trace,
+    not just the root — the per-persona fitness signal darwincode selects on.
+    Pairs each agent's `run` (carries version=) with its `end` by agent_id."""
+    out = []
+    open_runs = {}                      # agent_id -> version (from its run event)
+    for raw in text.splitlines():
+        tok = raw.split()
+        if len(tok) < 2 or not tok[0].lstrip("-").isdigit():
+            continue
+        kind = tok[1]
+        kv = _kv(tok[2:])
+        agent = kv.get("agent")
+        if kind == "run":
+            open_runs[agent] = kv.get("version")
+        elif kind == "end":
+            version = open_runs.pop(agent, None)
+            parts = {"out_tokens": int(kv.get("completion_tokens", 0)),
+                     "tool_errors": int(kv.get("tool_errors", 0)),
+                     "turns": int(kv.get("turns", 0))}
+            out.append((agent, version, reward_of(kv.get("status"), kv.get("reason")), parts))
+    return out
+
+
 def fetch_trace(repo, cid):
     try:
         r = subprocess.run([GRAFF, "-C", repo, "conversation", "trace", cid, "--n", "all"],
@@ -130,6 +154,8 @@ def main():
     ap.add_argument("--alpha", type=float, default=0.5, help="tool_error weight")
     ap.add_argument("--beta", type=float, default=0.1, help="turns weight")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
+    ap.add_argument("--per-agent", action="store_true",
+                    help="also roll up fitness per spawned persona (every agent_version), not just root")
     args = ap.parse_args()
 
     ledger = Path(args.ledger) if args.ledger else Path(args.repo) / ".forge" / "workflow-runs.jsonl"
@@ -155,6 +181,7 @@ def main():
     table = defaultdict(lambda: defaultdict(list))    # version -> task -> [(reward, parts)]
     masked = defaultdict(int)
     trace_cache = {}
+    raw_cache = {}
     for r in runs:
         cid = r.get("conversation_id")
         if not cid:
@@ -162,6 +189,7 @@ def main():
         row_root = r.get("root_agent") or args.root_agent
         if cid not in trace_cache:
             txt = fetch_trace(args.repo, cid)
+            raw_cache[cid] = txt
             trace_cache[cid] = parse_trace(txt, row_root) if txt else None
         parsed = trace_cache[cid]
         if not parsed:
@@ -226,6 +254,46 @@ def main():
                        "fitness_candidate": fc, "fitness_parent": fp,
                        "delta": fc - fp, "accept": fc > fp,
                        "gate": "held-out" if held else "all-tasks"}
+
+    # Per-persona rollup: fitness keyed by EACH spawned persona's variant, not
+    # just the root — the signal darwincode selects parents on (mirrors the
+    # backend agent_fitness view; children/novelty are counted server-side).
+    if args.per_agent:
+        ptable = defaultdict(lambda: defaultdict(list))   # version -> task -> [(reward, parts)]
+        pmask = defaultdict(int)
+        pid = {}                                          # version -> sample agent_id
+        for r in runs:
+            txt = raw_cache.get(r.get("conversation_id"))
+            if not txt:
+                continue
+            task = r.get("task_id") or r.get("goal", "?")
+            for agent, version, reward, parts in parse_trace_all_agents(txt):
+                if not version:
+                    continue
+                pid.setdefault(version, agent)
+                if reward is None:
+                    pmask[version] += 1
+                    continue
+                ptable[version][task].append((reward, parts))
+        if not ptable:
+            print("\n[per-agent] no scorable per-persona runs.")
+        else:
+            ptok = [p["out_tokens"] for v in ptable.values() for rl in v.values() for _, p in rl]
+            pnorm = max(1.0, mean(ptok)) if ptok else 1.0
+            def pfit(version):
+                per = []
+                for _t, rl in ptable[version].items():
+                    vals = [rw - args.lam * cost_of(p, pnorm, args.alpha, args.beta) for rw, p in rl]
+                    if vals:
+                        per.append(mean(vals))
+                return mean(per) if per else None
+            print("\nPer-persona fitness by agent_version  (children/novelty counted on the backend):")
+            for v in sorted(ptable, key=lambda v: (pfit(v) is not None, pfit(v) or 0), reverse=True):
+                f = pfit(v)
+                fs = "n/a" if f is None else "{:+.3f}".format(f)
+                nruns = sum(len(x) for x in ptable[v].values())
+                print("  {:<22} agent={:<18} runs={:<3} masked={:<2}  fitness={}".format(
+                    str(v)[:22], (pid.get(v) or "?")[:18], nruns, pmask.get(v, 0), fs))
 
     if args.json:
         print(json.dumps({"normalizer_out_tokens": norm, "variants": rows, "gate": verdict}, indent=2))

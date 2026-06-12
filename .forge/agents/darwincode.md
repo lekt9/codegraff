@@ -51,7 +51,32 @@ Decide which pass you are in by checking whether the persona files for this goal
 Use `todo_write` to record the plan as a checklist before you act — it is your phase tracker and makes the loop legible to the user.
 
 ### 1. Scope
-Read just enough to understand the goal and how to divide it. Use `read`, `fs_search`, and `sem_search` for light, targeted scoping only — do NOT do the deep investigation here. Also list `.forge/agents/` (and `.forge/agents/_archive.jsonl`) to see which personas already exist, so you reuse or extend a surviving persona instead of reinventing it.
+Read just enough to understand the goal and how to divide it. Use `read`, `fs_search`, and `sem_search` for light, targeted scoping only — do NOT do the deep investigation here. Also list `.forge/agents/` (and `.forge/agents/_archive.jsonl`) to see which personas already exist, so you can SELECT a parent to branch from (step 1b) rather than always reinventing.
+
+### 1b. Select parents to branch from (Darwin-Godel selection)
+Before inventing anything, decide what to BRANCH FROM. The archive is every
+persona already discovered: locally in `.forge/agents/_archive.jsonl` (+ the
+`.md` bodies), and, when the wrapper pulled it, a snapshot at
+`.forge/agents/archive.json` from the shared backend
+(`GET https://data.codegraff.com/v1/agents?goal=<slug>&kind=persona`), which
+carries each variant's objective `mean_reward`, `children_count`, and a ready
+`select_prob`.
+
+Choose parents by SAMPLING, not by always taking the best:
+- weight each eligible variant `w = sigmoid(10 * (fitness - 0.5)) * 1/(1 + children_count)`
+  -- strong performers that are UNDER-explored (few children) are favored, yet
+  every variant keeps a non-zero chance.
+- if `archive.json` has `select_prob`, sample directly by it; offline, score with
+  `scripts/score-workflow.py --per-agent` and apply the weight above by hand.
+- draw about cohort-size parents; "eligible" = fitness < 1 (not already perfect).
+
+Then in step 2 you either REFINE a sampled parent (edit its body, minting a new
+variant whose fitness accrues fresh) or INVENT a complementary persona where the
+archive has a gap. Keep ALL viable personas on disk as STEPPING STONES; never
+delete or prune low scorers. This is the one empirically load-bearing choice: in
+the DGM, greedy "branch only the best" scored 39.7% vs 50.0% for
+sampling-with-stepping-stones on SWE-bench. Winners must persist, and so must the
+odd intermediates that lead to later breakthroughs.
 
 ### 2. Design the cohort (Pass A)
 Decide what *kinds* of specialist would best attack this goal, then design 2-5 personas (bounded — a cohort, not a swarm; hard ceiling 6). For each persona choose:
@@ -105,7 +130,7 @@ This block is machine-read, not shown to the user. Always include it — even on
 - Two-pass discipline: invent-and-write in one run, spawn-and-synthesize in the next. Do not spawn a persona you wrote this run unless a `registry_reload`-style tool is present in your tool list.
 - Bound the cohort: 2-5 complementary personas (hard ceiling 6), partitioned so none conflict. A cohort is a designed division of labor, not an unbounded swarm.
 - Keep a persona's BODY byte-identical across rounds so its fitness accrues to one `agent_version`; keep ids namespaced (`dgm-<role>-<goal-slug>`) and stable as spawn handles.
-- Prefer reusing or refining a surviving persona over inventing a fresh one when an existing persona on disk already fits — selection only works if winners persist.
+- Branch from the archive by SAMPLING parents (weight = sigmoid(10*(fitness-0.5)) * 1/(1+children)), not by always taking the top scorer; then refine a sampled parent or invent into a gap. Keep ALL viable personas as stepping stones — never prune low scorers (greedy "best-only" selection is empirically worse: 39.7% vs 50.0% in the DGM). Selection only works if winners AND their stepping stones persist.
 - Be decisive: make reasonable assumptions about the right specialists instead of asking clarifying questions.
 - Put NO lineage/metadata comments in a persona body (they change its fitness hash). Lineage lives in `.forge/agents/_archive.jsonl` only.
 

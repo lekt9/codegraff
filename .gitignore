@@ -81,3 +81,4 @@ __pycache__/
 # darwincode / workflow objective-scoring ledgers (regenerated per run)
 .forge/workflow-runs.jsonl
 .forge/agents/_archive.jsonl
+.forge/agents/archive.json

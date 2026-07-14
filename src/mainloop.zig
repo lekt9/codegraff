@@ -104,6 +104,15 @@ pub fn run(ctx: *Ctx) !void {
     var prev_turn_id: u64 = 0;
     var prev_prompt_fp: [16]u8 = scoring.promptFingerprint(ctx.root.systemPrompt());
 
+    // turn_end hooks that supervise the agent (see the dispatch below) re-inject a
+    // prompt each turn, and keep a block of reference context alive across turns to
+    // point back at. `has_history` in their payload tells them whether that context
+    // is still there. It survives a turn; it does NOT survive compaction, which
+    // rewrites the history out from under them — so this resets to 0 there and the
+    // hook re-sends its blocks instead of referring to ones the model can no longer
+    // see. Starts at 0: on the first firing nothing has been sent yet.
+    var turn_end_fires: usize = 0;
+
     while (true) {
         // Steering drain: prompts typed while the previous turn streamed
         // were captured into g_steer_queue. Run them now, one after
@@ -112,8 +121,18 @@ pub fn run(ctx: *Ctx) !void {
         repl_glue.resetSteerPartial();
         const steer_entry: ?repl_glue.SteerEntry = repl_glue.popSteer();
         defer if (steer_entry) |e| std.heap.page_allocator.free(e.text);
+        // A turn_end hook that exited 2 injected this turn (Stop-hook contract).
+        // Such an entry is a model prompt, not a typed line: it skips slash-command
+        // dispatch and --json request parsing below, and echoes as a one-line
+        // summary rather than dumping the whole (often multi-KB) body.
+        const hook_turn: bool = if (steer_entry) |e| e.hook else false;
         const raw_line: []const u8 = if (steer_entry) |e| blk: {
-            if (e.force) {
+            if (e.hook) {
+                const first = std.mem.sliceTo(e.text, '\n');
+                const head = util.utf8Prefix(first, 72);
+                const clipped = head.len < first.len or first.len < e.text.len;
+                try ctx.out.print("{s}↳ hook ›{s} {s}{s}\n", .{ style.magenta, style.reset, head, if (clipped) "…" else "" });
+            } else if (e.force) {
                 try ctx.out.print("{s}↳ force ›{s} {s}\n", .{ style.yellow, style.reset, e.text });
             } else {
                 try ctx.out.print("{s}↳ steer ›{s} {s}\n", .{ style.cyan, style.reset, e.text });
@@ -126,24 +145,24 @@ pub fn run(ctx: *Ctx) !void {
         } else (try ctx.in.takeDelimiter('\n')) orelse break;
         const line = std.mem.trim(u8, raw_line, " \t\r");
         if (line.len == 0) continue;
-        const loop_prompt: ?[]const u8 = if (!main_mod.json_mode and std.mem.startsWith(u8, line, "/loop "))
+        const loop_prompt: ?[]const u8 = if (!main_mod.json_mode and !hook_turn and std.mem.startsWith(u8, line, "/loop "))
             std.mem.trim(u8, line["/loop".len..], " \t")
         else
             null;
         // /goal <objective>: set the standing goal AND run it as the first turn
         // right away — codex/opencode both start the loop on a goal instead of
         // just recording it. Bare /goal (show) and /goal clear/off stay commands.
-        const goal_prompt: ?[]const u8 = if (!main_mod.json_mode and std.mem.startsWith(u8, line, "/goal ")) gblk: {
+        const goal_prompt: ?[]const u8 = if (!main_mod.json_mode and !hook_turn and std.mem.startsWith(u8, line, "/goal ")) gblk: {
             const g = std.mem.trim(u8, line["/goal".len..], " \t");
             if (g.len == 0 or std.ascii.eqlIgnoreCase(g, "clear") or std.ascii.eqlIgnoreCase(g, "off")) break :gblk null;
             break :gblk g;
         } else null;
-        if (!main_mod.json_mode) {
+        if (!main_mod.json_mode and !hook_turn) {
             const l = if (line.len > 0 and line[0] == '/') line[1..] else line;
             if (std.mem.eql(u8, l, "exit") or std.mem.eql(u8, l, "quit") or std.mem.eql(u8, l, "q")) break;
         }
 
-        if (!main_mod.json_mode and repl_glue.isSlashCommandLine(line) and loop_prompt == null and goal_prompt == null) {
+        if (!main_mod.json_mode and !hook_turn and repl_glue.isSlashCommandLine(line) and loop_prompt == null and goal_prompt == null) {
             // Bare "/" on a TTY: open the filterable command menu.
             if (ctx.interactive and line.len == 1) {
                 if (pickers.listPicker(ctx.root, ctx.arena, ctx.out, "Command ›", &pickers.command_menu)) |idx| {
@@ -167,7 +186,10 @@ pub fn run(ctx: *Ctx) !void {
         // {"type":"score","prompt_sha":"...","score":0.7,"notes":"..."}
         // appends an evaluation record for an agent variant to the
         // trajectory archive (the DGM evaluation phase writing back).
-        const base_msg: []const u8 = if (loop_prompt) |lp| lp else if (goal_prompt) |gp| gp else if (main_mod.json_mode) blk: {
+        // hook_turn: the text came from a turn_end hook's stderr, not stdin, so it
+        // is already the user message — in --json mode too (it is a prompt, never a
+        // {"type":"user"} request envelope, so it must not go through the parser).
+        const base_msg: []const u8 = if (hook_turn) line else if (loop_prompt) |lp| lp else if (goal_prompt) |gp| gp else if (main_mod.json_mode) blk: {
             const parsed = std.json.parseFromSliceLeaky(Value, ctx.arena, line, .{ .allocate = .alloc_always }) catch {
                 ctx.root.emit(.{ .type = "error", .message = "invalid JSON (expect {\"type\":\"user\",\"text\":\"...\"})" });
                 continue;
@@ -651,7 +673,10 @@ pub fn run(ctx: *Ctx) !void {
                 // A turn can fail because the context window overflowed; if we're
                 // over the compaction threshold, compact (or emergency-trim) now
                 // so the next turn isn't doomed to fail at the same size (#88).
-                if (ctx.root.last_context_tokens >= ctx.root.provider.compactAt()) ctx.root.compactOrRecover(true);
+                if (ctx.root.last_context_tokens >= ctx.root.provider.compactAt()) {
+                    ctx.root.compactOrRecover(true);
+                    turn_end_fires = 0; // context rewritten: a supervisor hook's blocks are gone
+                }
                 session.saveSession(ctx.root, ctx.arena, ctx.root.session_name) catch {};
                 continue;
             },
@@ -693,13 +718,43 @@ pub fn run(ctx: *Ctx) !void {
         }
         fleet.joinElites(ctx.io); // publish backgrounded fleet champions for the next turn (no-op once joined)
 
-        // turn_end lifecycle hooks (best-effort; interrupted/errored turns
-        // `continue` above and never reach here, so ok is always true).
+        // turn_end lifecycle hooks (interrupted/errored turns `continue` above and
+        // never reach here, so ok is always true). Exit 2 is the Stop-hook contract,
+        // the mirror of pre_tool's: the hook's stderr is injected as the NEXT turn
+        // instead of the loop falling back to the prompt, which lets a hook hold the
+        // agent on a task it tried to end (a supervisor loop). Every other exit stays
+        // best-effort and ignored. The injected prompt lands on the steer queue, which
+        // the top of this loop drains before reading stdin. Hooks stay first-wins: one
+        // injection per turn, so two hooks can't both seize the next turn.
         if (main_mod.g_hooks.turn_end.len > 0) {
+            // The payload carries this turn's final assistant text as `last_output`.
+            // A supervisor hook has to see what the model actually said to decide
+            // whether to let it stop — and making each hook re-parse graff's saved
+            // session to find that out would couple it to a private on-disk format.
+            // Falls back to the constant payload if serialization fails.
+            const payload: []const u8 = blk: {
+                var aw: Io.Writer.Allocating = .init(ctx.gpa);
+                defer aw.deinit();
+                var s: std.json.Stringify = .{ .writer = &aw.writer };
+                s.write(.{
+                    .event = "turn_end",
+                    .ok = true,
+                    .last_output = final_text,
+                    .has_history = turn_end_fires > 0,
+                }) catch break :blk "{\"event\":\"turn_end\",\"ok\":true}";
+                break :blk ctx.arena.dupe(u8, aw.writer.buffered()) catch
+                    "{\"event\":\"turn_end\",\"ok\":true}";
+            };
+            var injected = false;
             for (main_mod.g_hooks.turn_end) |h| {
-                const res = hooks.runHookCmd(ctx.gpa, ctx.io, h.command, "{\"event\":\"turn_end\",\"ok\":true}", h.timeout_ms);
-                if (res.stderr.len > 0) ctx.gpa.free(res.stderr);
+                const res = hooks.runHookCmd(ctx.gpa, ctx.io, h.command, payload, h.timeout_ms);
+                defer if (res.stderr.len > 0) ctx.gpa.free(res.stderr);
+                if (!injected and res.code == 2 and res.stderr.len > 0) {
+                    repl_glue.pushSteer(res.stderr);
+                    injected = true;
+                }
             }
+            turn_end_fires += 1;
         }
 
         if (ctx.root.last_context_tokens >= ctx.root.provider.compactAt()) {
@@ -707,6 +762,7 @@ pub fn run(ctx: *Ctx) !void {
             // 80–95% a transient compaction failure can recover next turn.
             const near_cap = ctx.root.provider.context > 0 and ctx.root.last_context_tokens * 100 >= ctx.root.provider.context * 95;
             ctx.root.compactOrRecover(near_cap);
+            turn_end_fires = 0; // context rewritten: a supervisor hook's blocks are gone
         }
         // opencode-style continuous autosave: persist after every turn so a
         // crash or quit never loses the thread — last.session.json, the same

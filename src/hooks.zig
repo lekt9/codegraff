@@ -29,7 +29,25 @@ const win = terminal.win;
 ///               allows. The event JSON arrives on the hook's stdin.
 ///   post_tool — runs after a tool executed (formatters, notifications);
 ///               best-effort, exit code ignored.
-///   turn_end  — runs after each root turn completes; best-effort.
+///   turn_end  — runs after each root turn completes. Exit 2 is the Stop-hook
+///               contract (the mirror of pre_tool's): the hook's stderr is
+///               injected as the NEXT turn, so a supervisor hook can hold the
+///               agent on a task it tried to end. Any other exit is
+///               best-effort and ignored. First hook to exit 2 wins the turn.
+///               Its stdin payload is {"event":"turn_end","ok":true,
+///               "last_output":"<the turn's final assistant text>",
+///               "has_history":<bool>} — a hook deciding whether to let the
+///               agent stop needs to see what it just said, without parsing
+///               graff's saved session format. `has_history` is false until a
+///               prior turn_end has fired, and goes false again after a
+///               compaction: a hook that keeps reference context alive across
+///               turns must re-send it rather than point at blocks the model
+///               can no longer see.
+///               NOTE it does not fire on an interrupted or errored turn (those
+///               `continue` before the dispatch). A supervisor hook therefore
+///               PAUSES on an API error instead of driving through it — the
+///               next successful turn re-fires it. That is deliberate: injecting
+///               on a failing turn would spin a retry storm.
 ///
 /// Shape: {"hooks": {"pre_tool": [{"match": "bash|edit_file",
 /// "command": "./guard.sh", "timeout_ms": 10000}], ...}}. `match` is "*"

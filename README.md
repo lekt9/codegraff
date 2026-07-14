@@ -489,6 +489,70 @@ in `.harness/settings.json` or pass `--yolo`.
 
 ---
 
+## Lifecycle hooks
+
+Three events, configured in `.harness/settings.json` and listed by `/hooks`. Each
+hook is a shell command; the event JSON arrives on its **stdin**. A hung hook is
+killed at its `timeout_ms` and treated as "allow" — a hook must never brick the
+loop.
+
+```json
+{
+  "hooks": {
+    "pre_tool":  [{ "match": "bash|edit_file", "command": "./guard.sh", "timeout_ms": 10000 }],
+    "turn_end":  [{ "command": "./supervisor.sh" }]
+  }
+}
+```
+
+| event | when | exit 2 means |
+| ----- | ---- | ------------ |
+| `pre_tool`  | before a tool runs (root + subagents, MCP included) | **block the call** — the hook's stderr is returned to the model as the tool result |
+| `post_tool` | after a tool ran (formatters, notifications) | nothing; best-effort, exit code ignored |
+| `turn_end`  | after a root turn completes | **take the next turn** — the hook's stderr becomes the next user message |
+
+`match` is `"*"` (default) or a pipe-separated list of tool names.
+
+### turn_end: the Stop hook
+
+`turn_end` exiting **2** is how you keep the agent working. Its stderr is queued
+as the next turn, so a supervisor can refuse to let the agent stop:
+
+```bash
+#!/bin/bash
+# supervisor.sh — don't let it quit while the tests are red.
+if ! zig build test >/dev/null 2>&1; then
+  echo "Tests are still failing. Keep going: run 'zig build test' and fix them." >&2
+  exit 2   # ← stderr becomes the next turn
+fi
+exit 0     # ← tests pass: let the turn end
+```
+
+Any other exit code is best-effort and ignored. If several `turn_end` hooks
+exit 2, the first one wins the turn — two hooks can never both seize it.
+
+The payload tells the hook what it needs to decide:
+
+```json
+{"event":"turn_end","ok":true,"last_output":"…the turn's final text…","has_history":true}
+```
+
+`last_output` saves the hook from parsing graff's saved session format to find
+out what the model just said. `has_history` is false until a prior `turn_end` has
+fired, and goes false again after a compaction — so a hook that keeps reference
+context alive across turns knows to re-send it instead of pointing at blocks the
+model can no longer see.
+
+`turn_end` does **not** fire on an interrupted or errored turn, so a supervisor
+pauses on an API error rather than driving through it; the next successful turn
+re-fires it. Injecting on a failing turn would just spin a retry storm.
+
+> A worked example: [jesus-loop](https://github.com/lekt9/the-motherfucking-gaystack)
+> is a `turn_end` supervisor that walks a task through nine Genesis days and won't
+> let graff end the turn until the work ships.
+
+---
+
 ## SDKs: TypeScript & Python
 
 graff is scriptable from your own code. `graff --json` is a structured stdio

@@ -110,6 +110,7 @@ test {
     _ = commands_session;
     _ = commands_model;
     _ = commands_misc;
+    _ = commands_wheel;
     _ = agent_table;
     _ = agent_argstream;
     _ = agent_render;
@@ -176,6 +177,10 @@ const mcpServerConnected = skills.mcpServerConnected;
 const probeCodedbproLicensed = skills.probeCodedbproLicensed;
 /// PATH captured at startup for skill detection (PATH won't change mid-run).
 pub var g_path_env: []const u8 = "";
+/// HOME + $JL_PLUGIN_ROOT captured at startup, for the same reason as g_path_env:
+/// the env map lives in main()'s frame, and commands_wheel runs outside it.
+pub var g_home_env: []const u8 = "";
+pub var g_jl_root_env: []const u8 = "";
 /// Human-facing current workspace folder shown in the REPL prompt.
 pub var g_cwd_display: []const u8 = ".";
 pub var g_worktree_branch: ?[]const u8 = null; // -w: the worktree's scratch branch; non-null = auto-commit each turn's edits to it
@@ -457,9 +462,14 @@ const commands_misc = @import("commands_misc.zig");
 pub fn handleCommand(root: *Agent, keys: *Keys, arena: Allocator, line: []const u8, out: *Io.Writer) !void {
     if (try commands_session.tryHandle(root, keys, arena, line, out)) return;
     if (try commands_model.tryHandle(root, keys, arena, line, out)) return;
+    if (try commands_wheel.tryHandle(root, keys, arena, line, out)) return;
     if (try commands_misc.tryHandle(root, keys, arena, line, out)) return;
     try commands_misc.handleRest(line, out);
 }
+// The jesus-loop plugin's five commands (/take-the-wheel /steer /park /sermon
+// /wheel-status). Self-contained: delete the import, this line, and its catalog
+// entries and the harness is unchanged.
+const commands_wheel = @import("commands_wheel.zig");
 // Session persistence lives in session.zig (kept here for its test{} block).
 const session = @import("session.zig");
 // Provider login/credential flows live in oauth.zig.

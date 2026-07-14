@@ -340,6 +340,8 @@ pub fn setupSkillsAndTheme(io: Io, arena: Allocator, environ_map: anytype, out: 
     // user-installed companion at the same trust level as the skills
     // auto-detection above it, NOT arbitrary workspace config.
     main_mod.g_path_env = try arena.dupe(u8, environ_map.get("PATH") orelse "");
+    main_mod.g_home_env = try arena.dupe(u8, environ_map.get("HOME") orelse "");
+    main_mod.g_jl_root_env = try arena.dupe(u8, environ_map.get("JL_PLUGIN_ROOT") orelse ""); // jesus-loop plugin root override (commands_wheel.zig)
     main_mod.g_codedb_guard = environ_map.get("GRAFF_NO_CODEDB_GUARD") == null; // issue #626 guard, opt-out via env
     main_mod.g_force_stall_once = environ_map.get("GRAFF_FORCE_STALL_ONCE") != null; // #134 test seam
     main_mod.g_force_drop_once = environ_map.get("GRAFF_FORCE_DROP_ONCE") != null; // #132/#133 test seam

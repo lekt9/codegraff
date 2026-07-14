@@ -282,7 +282,11 @@ pub fn replCancelCb(ctx_ptr: ?*anyopaque) void {
     Agent.esc_cancel.store(true, .release);
 }
 
-pub const SteerEntry = struct { text: []const u8, force: bool };
+/// `hook = true` marks an entry a turn_end hook injected (exit 2), not one the
+/// user typed. The REPL runs it as the next turn verbatim: no slash-command
+/// dispatch and no --json request parsing, since the text is a model prompt,
+/// not a typed line. See mainloop's turn_end dispatch.
+pub const SteerEntry = struct { text: []const u8, force: bool, hook: bool = false };
 
 /// Spin-lock guarding g_steer_buf/g_steer_queue mutations. The concurrent steer
 /// drainers (the main reader + pool esc-watch/watchdog arms, #129) hold it only
@@ -316,6 +320,22 @@ test "steerFlushRedundant drops empty + consecutive-identical flushes (#129)" {
     const two = [_]E{ .{ .text = "a", .force = false }, .{ .text = "b", .force = false } };
     try std.testing.expect(steerFlushRedundant(&two, "b")); // identical to TAIL -> drop
     try std.testing.expect(!steerFlushRedundant(&two, "a")); // matches head not tail -> queue
+}
+
+/// Queues `text` as the next turn on behalf of a turn_end hook that exited 2
+/// (the Stop-hook contract: the hook's stderr becomes the next user message).
+/// Text is duped with the page allocator — the same allocator the interactive
+/// steer path uses, so the REPL's existing `free(e.text)` on drain covers it.
+/// Silently drops on OOM: a hook must never brick the loop.
+pub fn pushSteer(text: []const u8) void {
+    const dup = std.heap.page_allocator.dupe(u8, text) catch return;
+    steerLock();
+    defer steerUnlock();
+    main_mod.g_steer_queue.append(std.heap.page_allocator, .{
+        .text = dup,
+        .force = false,
+        .hook = true,
+    }) catch std.heap.page_allocator.free(dup);
 }
 
 /// Pops the next queued steering prompt (FIFO), or null if none.

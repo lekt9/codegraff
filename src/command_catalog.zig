@@ -61,6 +61,12 @@ pub const commands = [_]Item{
     .{ .name = "/theme", .usage = "/theme [name]", .desc = "pick a color theme; /theme off resets to your terminal default; persists" },
     .{ .name = "/fleet", .usage = "/fleet [on|off]", .desc = "federated DGM contribution (propose/submit/elite_pull)" },
     .{ .name = "/mcp", .usage = "/mcp [add …]", .desc = "list MCP servers/tools; /mcp add <name> <cmd> [args...] connects one live" },
+    // jesus-loop plugin (commands_wheel.zig). Drop these five with the module.
+    .{ .name = "/take-the-wheel", .usage = "/take-the-wheel <task> [--session NAME] [--layers a,b,c] [--no-plan]", .desc = "hand a task to the 9-day Genesis loop; it won't let the turn end until the work ships" },
+    .{ .name = "/steer", .usage = "/steer [--session NAME] \"<new north star>\"", .desc = "re-aim a running wheel session mid-flight" },
+    .{ .name = "/park", .usage = "/park [--session NAME | --all]", .desc = "stop a wheel session early (sidecars archived)" },
+    .{ .name = "/sermon", .usage = "/sermon [--session NAME | --all]", .desc = "read back a wheel session's teachings log" },
+    .{ .name = "/wheel-status", .desc = "show every wheel session in this repo — active, shipped, parked" },
     .{ .name = "/help", .desc = "list every command" },
 };
 
